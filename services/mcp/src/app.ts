@@ -14,6 +14,7 @@ import { createMcpServer } from "./mcp.js";
 import { MCP_SCOPES, OAuthError, OAuthService } from "./oauth.js";
 import { verifyMasterKey } from "./security.js";
 import { VIEW_ASSET_PATH, viewPage, type ViewBuild } from "./view.js";
+import { createPgWriteAudit } from "./write-audit.js";
 
 interface BuildOptions {
   db: DatabasePool;
@@ -72,6 +73,7 @@ export async function buildApp(options: BuildOptions) {
     clearInterval(pruning);
     gateway.next.close();
   });
+  const writeAudit = createPgWriteAudit(options.db);
   const resourceMetadataUrl = `${config.publicUrl}/.well-known/oauth-protected-resource/mcp`;
   const view = { html: viewPage(options.view, config.publicUrl), origin: config.publicUrl };
 
@@ -260,7 +262,7 @@ export async function buildApp(options: BuildOptions) {
   app.post("/mcp", async (request, reply) => {
     const context = await authenticateRequest(request.headers.authorization, oauth);
     if (!context) return unauthorized(reply, resourceMetadataUrl);
-    const server = createMcpServer(context, gateway, oauth, view);
+    const server = createMcpServer(context, gateway, oauth, view, writeAudit);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true

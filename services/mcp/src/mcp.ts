@@ -6,6 +6,7 @@ import { normalizeCollectionChange } from "./change-events.js";
 import { toolInputs } from "./tool-inputs.js";
 import { ConnectGateway, GatewayOperationError } from "./connect.js";
 import { OAuthError, OAuthService, type McpAuthContext } from "./oauth.js";
+import type { WriteAudit, WriteOutcome, WriteTool } from "./write-audit.js";
 
 const TOOL_REFERENCE = "https://mdbase.dev/apps/mcp/tools/";
 
@@ -32,7 +33,8 @@ export function createMcpServer(
   context: McpAuthContext,
   gateway: ConnectGateway,
   oauth: OAuthService,
-  view: McpView
+  view: McpView,
+  audit: WriteAudit
 ): McpServer {
   const server = new McpServer(
     { name: "mdbase", version: "0.1.0-beta.152" },
@@ -143,7 +145,7 @@ export function createMcpServer(
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   }, ({ connection_id, ...input }, { signal }) => operationTool(gateway, oauth, context, connection_id, "read_type", input, { signal }));
 
-  if (context.scopes.includes("mdbase:write")) registerWriteTools(registerTool, context, gateway, oauth);
+  if (context.scopes.includes("mdbase:write")) registerWriteTools(registerTool, context, gateway, oauth, audit);
   return server;
 }
 
@@ -157,7 +159,7 @@ function directoryRegistrar(server: McpServer): McpServer["registerTool"] {
   }, handler);
 }
 
-function registerWriteTools(registerTool: McpServer["registerTool"], context: McpAuthContext, gateway: ConnectGateway, oauth: OAuthService): void {
+function registerWriteTools(registerTool: McpServer["registerTool"], context: McpAuthContext, gateway: ConnectGateway, oauth: OAuthService, audit: WriteAudit): void {
   registerTool("create_record", {
     title: "Create an mdbase record",
     description: "Create one new record in an approved collection. Call read_type first and pass type and frontmatter that satisfy it; omit path to let the collection choose one, and any path you give is collection-relative, never a local file system path. Afterwards tell the user the saved path and fields from the result's outcome.",
@@ -165,7 +167,8 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     _meta: VIEW
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
-    gateway, oauth, context, connection_id, "create", input, mutation_id, signal
+    gateway, oauth, context, connection_id, "create", input, mutation_id, signal,
+    audit, "create_record", { path: input.path ?? null, toPath: null }
   ));
 
   registerTool("update_record", {
@@ -175,7 +178,8 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     _meta: VIEW
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
-    gateway, oauth, context, connection_id, "update", input, mutation_id, signal
+    gateway, oauth, context, connection_id, "update", input, mutation_id, signal,
+    audit, "update_record", { path: input.path, toPath: null }
   ));
 
   registerTool("delete_record", {
@@ -184,7 +188,8 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
     inputSchema: toolInputs.delete_record,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
-    gateway, oauth, context, connection_id, "delete", input, mutation_id, signal
+    gateway, oauth, context, connection_id, "delete", input, mutation_id, signal,
+    audit, "delete_record", { path: input.path, toPath: null }
   ));
 
   registerTool("rename_record", {
@@ -195,7 +200,8 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     _meta: VIEW
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
-    gateway, oauth, context, connection_id, "rename", input, mutation_id, signal
+    gateway, oauth, context, connection_id, "rename", input, mutation_id, signal,
+    audit, "rename_record", { path: input.from, toPath: input.to }
   ));
 
   registerTool("create_type", {
@@ -204,7 +210,8 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
     inputSchema: toolInputs.create_type,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
-    gateway, oauth, context, connection_id, "create_type", input, mutation_id, signal
+    gateway, oauth, context, connection_id, "create_type", input, mutation_id, signal,
+    audit, "create_type", { path: input.path ?? null, toPath: null }
   ));
 
   registerTool("update_type", {
@@ -213,11 +220,12 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
     inputSchema: toolInputs.update_type,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
-    gateway, oauth, context, connection_id, "update_type", input, mutation_id, signal
+    gateway, oauth, context, connection_id, "update_type", input, mutation_id, signal,
+    audit, "update_type", { path: input.path ?? input.name ?? null, toPath: null }
   ));
 }
 
-function mutationOperationTool(
+async function mutationOperationTool(
   gateway: ConnectGateway,
   oauth: OAuthService,
   context: McpAuthContext,
@@ -225,14 +233,44 @@ function mutationOperationTool(
   operation: CollectionOperation,
   input: unknown,
   mutationId: string | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  audit: WriteAudit,
+  tool: WriteTool,
+  paths: { path: string | null; toPath: string | null }
 ) {
   const requestId = mutationId ?? randomUUID();
-  return operationTool(gateway, oauth, context, connectionId, operation, input, {
+  let auditId: string;
+  try {
+    auditId = await audit.begin({
+      clientId: context.clientId,
+      connectionSetId: context.connectionSetId,
+      connectionId,
+      tool,
+      path: paths.path,
+      toPath: paths.toPath,
+      requestId
+    });
+  } catch {
+    return {
+      ...toolResult({
+        error: {
+          code: "audit_unavailable",
+          message: "The write was not run because it could not be recorded.",
+          request_id: requestId
+        }
+      }),
+      isError: true
+    };
+  }
+  let outcome: WriteOutcome = { ok: false, errorCode: "operation_failed" };
+  const result = await operationTool(gateway, oauth, context, connectionId, operation, input, {
     signal,
     requestId,
-    mutationReceipt: true
+    mutationReceipt: true,
+    onSettled: (settled) => { outcome = settled; }
   });
+  await audit.finish(auditId, outcome);
+  return result;
 }
 
 async function operationTool(
@@ -242,7 +280,7 @@ async function operationTool(
   connectionId: string,
   operation: CollectionOperation,
   input: unknown,
-  options: { signal?: AbortSignal; requestId?: string; mutationReceipt?: boolean } = {}
+  options: { signal?: AbortSignal; requestId?: string; mutationReceipt?: boolean; onSettled?: (outcome: WriteOutcome) => void } = {}
 ) {
   try {
     const value = await gateway.operation(
@@ -257,6 +295,7 @@ async function operationTool(
       if (!Array.isArray(page?.events)) throw new GatewayOperationError("invalid_operation_response", "Invalid changes page.");
       return toolResult({ ...page, typed_events: page.events.map(normalizeCollectionChange) });
     }
+    options.onSettled?.({ ok: true, revision: revisionOf(value) });
     return toolResult(options.mutationReceipt ? {
       mutation_receipt: {
         request_id: options.requestId,
@@ -265,6 +304,7 @@ async function operationTool(
       outcome: value
     } : value, operation === "query");
   } catch (error) {
+    options.onSettled?.({ ok: false, errorCode: error instanceof GatewayOperationError ? error.code : "operation_failed" });
     // A grant that could not take a Noise key silently: one-click re-approval link.
     if (error instanceof GatewayOperationError && error.code === "reconnect_required") {
       const authorizationUrl = await oauth.createConnectionTicket(context, connectionId).catch(() => null);
@@ -321,4 +361,9 @@ function toolResult(value: unknown, compact = false) {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function revisionOf(value: unknown): string | null {
+  const revision = isObject(value) ? value.revision : undefined;
+  return typeof revision === "string" ? revision : null;
 }
