@@ -6,7 +6,7 @@ import { normalizeCollectionChange } from "./change-events.js";
 import { toolInputs } from "./tool-inputs.js";
 import { ConnectGateway, GatewayOperationError } from "./connect.js";
 import { OAuthError, OAuthService, type McpAuthContext } from "./oauth.js";
-import type { WriteAudit, WriteOutcome, WriteTool } from "./write-audit.js";
+import { refuseUnrecordedWrites, type WriteAudit, type WriteOutcome, type WriteTool } from "./write-audit.js";
 
 const TOOL_REFERENCE = "https://mdbase.dev/apps/mcp/tools/";
 
@@ -34,7 +34,7 @@ export function createMcpServer(
   gateway: ConnectGateway,
   oauth: OAuthService,
   view: McpView,
-  audit: WriteAudit
+  audit: WriteAudit = refuseUnrecordedWrites
 ): McpServer {
   const server = new McpServer(
     { name: "mdbase", version: "0.1.0-beta.152" },

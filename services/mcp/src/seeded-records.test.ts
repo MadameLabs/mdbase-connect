@@ -44,7 +44,9 @@ async function fixture() {
     { clientId: "seeded", connectionSetId: "tenant", scopes: ["mdbase:read", "mdbase:write"] },
     { operation } as unknown as ConnectGateway,
     {} as OAuthService,
-    { html: "", origin: "https://mcp.example" }
+    { html: "", origin: "https://mcp.example" },
+    // O fork recusa escrita sem registro (refuseUnrecordedWrites); aqui o registro aceita.
+    { begin: async () => "1", finish: async () => undefined }
   );
   const client = new Client({ name: "seeded", version: "0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
