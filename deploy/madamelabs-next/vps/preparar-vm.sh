@@ -23,7 +23,7 @@ export DEBIAN_FRONTEND=noninteractive
 # Na primeira subida o unattended-upgrades segura o dpkg por minutos: esperar a vez.
 APT_ESPERA=(-o DPkg::Lock::Timeout=900)
 
-USUARIO=madamelabs
+USUARIO=mrlabs  # o mesmo nome de usuário das outras máquinas
 HOSTNAME_VM=cloudlabs
 FUSO=America/Sao_Paulo
 REPO=https://github.com/MadameLabs/mdbase-connect.git
@@ -140,7 +140,18 @@ cat <<'FIM'
 
 [preparar-vm] Pronto. Falta, à mão:
   1. Tailscale: sudo tailscale up --ssh --hostname cloudlabs  (abre um link para aprovar na tailnet)
-  2. Depois de entrar pela tailnet: sudo ufw delete allow 22/tcp  (fecha a 22 pública)
-     e, em /etc/ssh/sshd_config.d/, PermitRootLogin no e PasswordAuthentication no.
-  3. cloudflared: o túnel entra com a stack (próximo passo), não aqui.
+  2. Depois de entrar pela tailnet como o usuário de trabalho: sudo ufw delete allow 22/tcp
+     (fecha a 22 pública).
+  3. SSH só por chave e sem root, num arquivo que comece por 01:
+       printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' \
+         | sudo tee /etc/ssh/sshd_config.d/01-madamelabs.conf
+       sudo sshd -t && sudo systemctl reload ssh
+       sudo sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication)'   # os dois "no"
+     No sshd vale a PRIMEIRA definição de cada opção, e os arquivos são lidos em ordem
+     alfabética: um 90-… perde para o 50-cloud-init.conf (PasswordAuthentication yes).
+  4. Só o usuário de trabalho entra: sudo passwd -l root; sudo rm /root/.ssh/authorized_keys;
+     se a imagem trouxer o usuário ubuntu: sudo userdel -r ubuntu
+       && sudo rm /etc/sudoers.d/90-cloud-init-users. Emergência: reset de senha ou modo
+     de resgate no painel da Contabo.
+  5. cloudflared: o túnel entra com a stack (próximo passo), não aqui.
 FIM
