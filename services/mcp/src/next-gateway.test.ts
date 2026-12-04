@@ -236,6 +236,63 @@ describe("NextGateway", () => {
       setup.gateway.close();
     });
 
+    // The relay revalidates a pipe with the access token it was opened with, and closes
+    // it as grant_inactive once that token expires, although the grant still stands.
+    it("is opened again with a renewed access token, without closing the one before under its calls", async () => {
+      const setup = await fixture([routed, routed], 200, true);
+      const firstClose = vi.fn();
+      setup.open.mockResolvedValueOnce({ query: vi.fn(async () => ({ records: [], complete: true, asOf: 1 })), close: firstClose } as unknown as MdbaseClient);
+      await expect(setup.gateway.run(connection, "access-1", "query", {}, "req-1")).resolves.toEqual(emptyPage);
+      await expect(setup.gateway.run(connection, "access-2", "query", {}, "req-2")).resolves.toEqual(emptyPage);
+      expect(setup.open).toHaveBeenCalledTimes(2);
+      expect(setup.open.mock.calls[1]![0].token.value).toBe("access-2");
+      expect(firstClose).not.toHaveBeenCalled();
+      await expect(setup.gateway.run(connection, "access-2", "query", {}, "req-3")).resolves.toEqual(emptyPage);
+      expect(setup.open).toHaveBeenCalledTimes(2);
+      setup.gateway.close();
+    });
+
+    it("is not reused after the relay closed it as grant_inactive", async () => {
+      const device = { status: 200, body: { ...routed.body, targets: [{ kind: "desktop" }] } };
+      const setup = await fixture([device, device], 200, true);
+      const firstClose = vi.fn();
+      setup.open.mockResolvedValueOnce({
+        query: vi.fn(async () => { throw mdbaseError("forbidden", "relay: grant inactive", { reason: "grant_inactive" }); }),
+        close: firstClose
+      } as unknown as MdbaseClient);
+      await expect(setup.gateway.run(connection, "access", "query", {}, "req-1")).rejects.toMatchObject({ code: "grant_inactive" });
+      expect(firstClose).toHaveBeenCalledTimes(1);
+      await expect(setup.gateway.run(connection, "access", "query", {}, "req-2")).resolves.toEqual(emptyPage);
+      expect(setup.open).toHaveBeenCalledTimes(2);
+      setup.gateway.close();
+    });
+
+    // The embedding indexer calls every 300 s, the same as the idle time: a call that
+    // starts just before the idle timer fires must not lose its session under it.
+    it("is not closed by its idle timer while a call that began before it is running", async () => {
+      vi.useFakeTimers();
+      try {
+        const setup = await fixture([routed], 200, true);
+        type Page = { records: never[]; complete: boolean; asOf: number };
+        let finish!: (page: Page) => void;
+        const close = vi.fn();
+        const query = vi.fn(async (): Promise<Page> => ({ records: [], complete: true, asOf: 1 }));
+        setup.open.mockResolvedValueOnce({ query, close } as unknown as MdbaseClient);
+        await setup.gateway.run(connection, "access", "query", {}, "req-1");
+        await vi.advanceTimersByTimeAsync(5 * 60_000 - 1_000);
+        query.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+        const slow = setup.gateway.run(connection, "access", "query", {}, "req-2");
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(close).not.toHaveBeenCalled();
+        finish({ records: [], complete: true, asOf: 1 });
+        await expect(slow).resolves.toEqual(emptyPage);
+        setup.gateway.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("is opened once for calls that arrive together", async () => {
       const setup = await fixture([routed, routed], 200, true);
       await Promise.all([
