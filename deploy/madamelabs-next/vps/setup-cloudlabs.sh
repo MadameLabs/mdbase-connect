@@ -76,7 +76,7 @@ PY
 }
 
 tunel_labs() { labs "sudo -n awk '\$1==\"tunnel:\"{print \$2; exit}' /etc/cloudflared/config.yml" | tr -d "\"'"; }
-tunel_nuvem() { labs "cloudflared tunnel list -o json 2>/dev/null" | python3 -I -c "import json,sys; print(next((t['id'] for t in json.load(sys.stdin) if t['name']=='$TUNEL_NOME' and not t.get('deleted_at')), ''))"; }
+tunel_nuvem() { labs "cloudflared tunnel list -o json 2>/dev/null" | python3 -I -c "import json,sys; print(next((t['id'] for t in json.load(sys.stdin) if t['name']=='$TUNEL_NOME' and str(t.get('deleted_at') or '0001').startswith('0001')), ''))"; }
 
 checar_acesso() {
   labs 'sudo -n true' || falha "sem SSH/sudo no labs"
@@ -109,7 +109,7 @@ preparar() {
   # O backup.sh do Labs lê o R2 do .env do Connect antigo, que não existe aqui: só as três
   # variáveis do R2 vão para um .env.backup próprio, e o backup.sh passa a ler dele.
   labs "sudo -n grep -E '^MDBASE_CONNECT_R2_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|ENDPOINT)=' /opt/mdbase-connect/.env" \
-    | nuvem "sudo -n tee $DESTINO/.env.backup >/dev/null && sudo -n chmod 600 $DESTINO/.env.backup && [ \$(sudo -n wc -l < $DESTINO/.env.backup) -eq 3 ]" \
+    | nuvem "sudo -n tee $DESTINO/.env.backup >/dev/null && sudo -n chmod 600 $DESTINO/.env.backup && [ \$(sudo -n wc -l $DESTINO/.env.backup | cut -d\" \" -f1) -eq 3 ]" \
     || falha "credenciais do R2 não chegaram inteiras ao .env.backup"
   nuvem "sudo -n sed -i 's#^CONNECT_ENV=/opt/mdbase-connect/.env\$#CONNECT_ENV=$DESTINO/.env.backup#' $DESTINO/backup.sh && sudo -n grep -q '^CONNECT_ENV=$DESTINO/.env.backup\$' $DESTINO/backup.sh" \
     || falha "backup.sh não passou a ler o .env.backup"
