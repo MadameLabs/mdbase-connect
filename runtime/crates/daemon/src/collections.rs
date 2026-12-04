@@ -467,6 +467,8 @@ impl CollectionHost {
                             // opening, a terminal verdict stops it for good.
                             let mut last = Readiness::Pending;
                             let mut journal = journal;
+                            let mut offline_cache = crate::runtime::OfflineCache::new(offline);
+                            let mut was_online = false;
                             loop {
                                 if cancel.load(Ordering::SeqCst) {
                                     return;
@@ -496,7 +498,14 @@ impl CollectionHost {
                                                     Err(e) => tracing::warn!(collection = %id, error = %e, "adopt journal not removed"),
                                                 }
                                             }
-                                            readiness_of(crate::runtime::synced_ready(&s, fence, caught_up, offline), &s)
+                                            let now = readiness_of(crate::runtime::synced_ready(&s, fence, caught_up, offline_cache.cached()), &s);
+                                            let online = s.connection == mdbn_wire::client::Connection::Online;
+                                            if was_online && !online && now == Readiness::Ready {
+                                                tracing::warn!(collection = %id, "Connect lost; serving from verified membership");
+                                            }
+                                            was_online = online;
+                                            offline_cache.observe(s.connection, now == Readiness::Ready);
+                                            now
                                         }
                                     }
                                 };

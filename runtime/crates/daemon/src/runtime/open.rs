@@ -72,6 +72,42 @@ pub fn cached_eligibility(
     Ok(())
 }
 
+/// Whether verified membership stands in for Connect while the runtime is not
+/// online: the `cached` of [`synced_ready`].
+///
+/// An offline open checked the cached membership before opening, so it holds
+/// for the runtime's life. A runtime that opened with Connect gains it the first
+/// time it is ready while online: Connect confirmed eligibility at open, and the
+/// replica read up to the head under the verified policy, which it keeps
+/// enforcing (a revocation is a terminal incident before this verdict is
+/// read). Losing Connect after that keeps the collection serving, as it would
+/// had it opened offline, instead of returning it to opening until Connect is
+/// back. [`cached_eligibility`] cannot be asked instead: it opens the store the
+/// running replica holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfflineCache {
+    cached: bool,
+}
+
+impl OfflineCache {
+    /// `at_open`: the runtime opened offline, from the verified cache.
+    pub fn new(at_open: bool) -> Self {
+        OfflineCache { cached: at_open }
+    }
+
+    /// The `cached` verdict for the next readiness observation.
+    pub fn cached(&self) -> bool {
+        self.cached
+    }
+
+    /// Records one observation: `ready` is the verdict it produced.
+    pub fn observe(&mut self, connection: mdbn_wire::client::Connection, ready: bool) {
+        if ready && connection == mdbn_wire::client::Connection::Online {
+            self.cached = true;
+        }
+    }
+}
+
 /// Whether a synced runtime may be reported ready: `Ok(true)` when ready,
 /// `Ok(false)` while it should keep opening, `Err(reason)` when it never can
 /// (terminal). Ready needs the pinned genesis applied (`confirmed_through > 0`)
