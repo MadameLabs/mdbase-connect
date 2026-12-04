@@ -108,7 +108,9 @@ export class NextGateway {
       try {
         return await execute(session.client, connection, operation, input, requestId, memo, signal);
       } catch (error) {
-        if (isMdbaseError(error) && (error.code === "unavailable" || error.code === "unauthenticated")) this.end(connection.id, session);
+        // Madame Labs: `forbidden` is also how a relay close 4403 (grant_inactive) arrives;
+        // the closed session must not serve the next call.
+        if (isMdbaseError(error) && (error.code === "unavailable" || error.code === "unauthenticated" || error.code === "forbidden")) this.end(connection.id, session);
         // The hosted replica closed the session under the call. Reopen and run it
         // again: a write keeps its mutation ID, so it is not applied twice.
         const closed = session.hosted && isMdbaseError(error, "unavailable") && !error.reason;
@@ -141,8 +143,13 @@ export class NextGateway {
     if (existing) {
       const session = await abortable(existing.catch(() => null), signal);
       if (session && !session.ended && !this.dropped.has(existing) && session.keyHandle === connection.key_handle) {
-        session.token.value = accessToken;
-        return session;
+        if (session.token.value === accessToken) return session;
+        // Madame Labs: the relay revalidates a pipe with the access token it was opened
+        // with and closes it as grant_inactive once that token expires, although the
+        // grant still stands. Open the next session with the renewed token; the one
+        // before keeps its running calls and ends on its own idle timer.
+        if (this.sessions.get(connection.id) === existing) this.sessions.delete(connection.id);
+        return this.session(connection, accessToken, signal);
       }
       // Another call may have replaced it while this one waited.
       if (this.sessions.get(connection.id) !== existing) return this.session(connection, accessToken, signal);
