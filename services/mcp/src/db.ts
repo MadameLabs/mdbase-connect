@@ -186,6 +186,72 @@ export async function migrate(db: DatabaseQueryable): Promise<void> {
   await db.query(
     "ALTER TABLE mcp_grant_keys ADD COLUMN IF NOT EXISTS signing_private_key_ciphertext text"
   );
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS mcp_write_audit (
+      id bigserial PRIMARY KEY,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      finished_at timestamptz,
+      client_id text NOT NULL,
+      client_name text,
+      connection_set_id text NOT NULL,
+      connection_id text NOT NULL,
+      tool text NOT NULL,
+      path text,
+      to_path text,
+      request_id text NOT NULL,
+      outcome text NOT NULL DEFAULT 'pending' CHECK (outcome IN ('pending', 'ok', 'error')),
+      error_code text,
+      revision text
+    );
+    CREATE INDEX IF NOT EXISTS mcp_write_audit_client_created_idx ON mcp_write_audit (client_id, created_at);
+    CREATE INDEX IF NOT EXISTS mcp_write_audit_path_idx ON mcp_write_audit (path);
+  `);
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS mcp_call_log (
+      id bigserial PRIMARY KEY,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      duration_ms integer NOT NULL,
+      client_id text NOT NULL,
+      client_name text,
+      connection_set_id text NOT NULL,
+      connection_id text,
+      collection_id text,
+      tool text NOT NULL,
+      outcome text NOT NULL CHECK (outcome IN ('ok', 'error')),
+      error_code text,
+      result_count integer,
+      paths text[],
+      query_text text,
+      ranking text
+    );
+    CREATE INDEX IF NOT EXISTS mcp_call_log_collection_created_idx ON mcp_call_log (collection_id, created_at);
+    CREATE INDEX IF NOT EXISTS mcp_call_log_client_created_idx ON mcp_call_log (client_id, created_at);
+  `);
+  // Vectors hold no text: the note text goes to the embedding model and nowhere else.
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS mcp_embedding_vectors (
+      collection_id uuid NOT NULL,
+      model text NOT NULL,
+      path text NOT NULL,
+      kind text NOT NULL,
+      seq integer NOT NULL,
+      line_start integer NOT NULL,
+      line_end integer NOT NULL,
+      text_hash text NOT NULL,
+      revision text NOT NULL,
+      types jsonb NOT NULL,
+      folder text NOT NULL,
+      vector bytea NOT NULL,
+      PRIMARY KEY (collection_id, model, path, kind, seq)
+    );
+    CREATE TABLE IF NOT EXISTS mcp_embedding_state (
+      collection_id uuid NOT NULL,
+      model text NOT NULL,
+      cursor text,
+      indexed_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (collection_id, model)
+    );
+  `);
   // Retain the unused legacy column until the previous release is outside the
   // production rollback window. Runtime compatibility is not a license for a
   // destructive deploy-time migration.

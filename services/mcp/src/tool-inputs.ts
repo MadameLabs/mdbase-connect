@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_SEARCH_LIMIT } from "./search/search-tool.js";
 
 const connectionId = z.uuid().describe("Opaque connection ID returned by list_connections");
 const path = z.string().min(1).max(1_024).describe("Collection-relative record path");
@@ -42,6 +43,14 @@ export const toolInputs = {
   }),
   release_query_cursor: z.object({ connection_id: connectionId, cursor: queryCursor }),
   read_record: z.object({ connection_id: connectionId, path }),
+  search_records: z.object({
+    connection_id: connectionId,
+    query: z.string().min(1).max(500).describe("The subject to look for, in your own words (not the user's message pasted)."),
+    terms: z.array(z.string().min(1).max(100)).max(4).optional().describe("Up to 4 exact names to find literally: acronyms, proper names, system names, numbers."),
+    types: z.array(z.string().min(1)).optional().describe("Only records of these types"),
+    folder: z.string().min(1).max(1_024).optional().describe("Only records under this collection-relative folder"),
+    limit: z.number().int().min(1).max(20).default(DEFAULT_SEARCH_LIMIT).describe("Maximum records to return (default 8)")
+  }),
   validate_collection: z.object({ connection_id: connectionId, input: object.optional() }),
   read_type: z.object({
     connection_id: connectionId,

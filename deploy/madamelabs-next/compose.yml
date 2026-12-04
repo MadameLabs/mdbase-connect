@@ -1,0 +1,270 @@
+# Stack "mdbase next" do mdbaselabs no Labs (projeto Compose mdbase-next).
+# Instalada em /opt/mdbase-next pelo instalar.sh (root, pelo Doctor Labs).
+# Segredos ficam em três arquivos 0600 ao lado deste (gerados pelo instalar.sh):
+#   .env.db       senha do Postgres (só o next-db recebe)
+#   .env.servidor variáveis do servidor + DATABASE_URL (servidor e migração; nunca LOGSVC_*)
+#   .env.log      LOGSVC_* + LOGSVC_PG_URL (só o log; nunca variáveis do servidor)
+#   .env.mcp      gateway MCP: DATABASE_URL próprio e MDBASE_MCP_MASTER_KEY (gerado pelo mcp-instalar.sh)
+#   .env.provedor provedor hosted: DATABASE_URL próprio, chave mestra, token interno, R2 (gerado pelo ligar-provedor.sh)
+# Cada env_file é required: false para que "docker compose down" funcione sem eles.
+# Nenhum valor real fica neste arquivo. Imagens são carregadas com docker load (sem build no Labs).
+name: mdbase-next
+
+x-server-image: &server-image
+  image: mdbase-next-server:0.1.0-mdbaselabs.1
+
+x-log-image: &log-image
+  image: mdbase-next-log:0.1.0-mdbaselabs.2
+
+x-mcp-image: &mcp-image
+  image: mdbase-next-mcp:0.1.0-mdbaselabs.1
+
+x-provider-image: &provider-image
+  image: mdbase-next-hosted-provider:0.1.0-mdbaselabs.1
+
+x-tls-env: &tls-env
+  NODE_EXTRA_CA_CERTS: /tls/ca.crt
+
+services:
+  next-db:
+    # postgres:17-alpine fixado por digest (obtido com docker pull + docker inspect em 2026-11-17).
+    image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+    env_file:
+      - path: ./.env.db
+        required: false
+    environment:
+      POSTGRES_DB: mdbase_next
+      POSTGRES_USER: mdbase_next
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/tls/server.crt
+      - -c
+      - ssl_key_file=/tls/server.key
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=60
+    volumes:
+      - next-db:/var/lib/postgresql/data
+      - next-tls:/tls:ro
+    networks:
+      next:
+        ipv4_address: 172.31.249.10
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mdbase_next -d mdbase_next"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 384m
+    restart: unless-stopped
+
+  next-migrate:
+    <<: *server-image
+    env_file:
+      - path: ./.env.servidor
+        required: false
+    command: ["node", "services/server/dist/migrate.js"]
+    environment:
+      <<: *tls-env
+    volumes:
+      - next-tls:/tls:ro
+    networks:
+      - next
+    depends_on:
+      next-db:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    restart: "no"
+
+  next-server:
+    <<: *server-image
+    env_file:
+      - path: ./.env.servidor
+        required: false
+    environment:
+      <<: *tls-env
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "8787"
+      PORTAL_DIST: /app/apps/portal/dist
+      MDBASE_CONNECT_REVISION: fe365e09f473305a32ad87f429d0245a6a1dce67
+      MDBASE_CONNECT_ENVIRONMENT: mdbaselabs
+      PUBLIC_URL: https://next.madamelabs.com.br
+      MDBASE_CONNECT_IDENTITY_ISSUER: https://next.madamelabs.com.br
+      MDBASE_NEXT_CONTROL_PLANE: "1"
+      MDBASE_NEW_ACCOUNT_BACKEND: next
+      MDBASE_CONNECT_REGISTRATION: closed
+      MDBASE_CONNECT_TRUST_PROXY: "1"
+      MDBASE_NEXT_LOG_SERVICE_URL: https://next-log.madamelabs.com.br
+    ports:
+      - "127.0.0.1:8800:8787"
+    volumes:
+      - next-tls:/tls:ro
+    networks:
+      - next
+    depends_on:
+      next-migrate:
+        condition: service_completed_successfully
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+    mem_limit: 512m
+    restart: unless-stopped
+
+  # Provedor hosted: só existe para o servidor ligar os convites entre contas. Fica na rede do
+  # contêiner do servidor e escuta em 127.0.0.1:8790 (HOST no .env.provedor), que o servidor
+  # aceita como loopback. Sem ports e sem networks próprios. Recriar o next-server exige
+  # recriar este também (ligar-convites.sh faz os dois).
+  next-hosted-provider:
+    <<: *provider-image
+    network_mode: service:next-server
+    env_file:
+      - path: ./.env.provedor
+        required: false
+    depends_on:
+      next-server:
+        condition: service_started
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8790/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 256m
+    restart: unless-stopped
+
+  # Gateway MCP (Miss Labs, Enola): banco mdbase_next_mcp no next-db, porta só em 127.0.0.1,
+  # publicado pelo túnel em mcp-next.madamelabs.com.br. mcp-instalar.sh sobe os dois.
+  next-mcp-migrate:
+    <<: *mcp-image
+    command: ["node", "services/mcp/dist/migrate.js"]
+    env_file:
+      - path: ./.env.mcp
+        required: false
+    environment:
+      <<: *tls-env
+    volumes:
+      - next-tls:/tls:ro
+    networks:
+      - next
+    depends_on:
+      next-db:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    restart: "no"
+
+  next-mcp:
+    <<: *mcp-image
+    env_file:
+      - path: ./.env.mcp
+        required: false
+    environment:
+      <<: *tls-env
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "8790"
+      PUBLIC_URL: https://mcp-next.madamelabs.com.br
+      MDBASE_CONNECT_URL: https://next.madamelabs.com.br
+      MDBASE_MCP_TRUST_PROXY: "1"
+    ports:
+      - "127.0.0.1:8802:8790"
+    volumes:
+      - next-tls:/tls:ro
+    networks:
+      - next
+    depends_on:
+      next-mcp-migrate:
+        condition: service_completed_successfully
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+    mem_limit: 256m
+    restart: unless-stopped
+
+  next-log:
+    <<: *log-image
+    env_file:
+      - path: ./.env.log
+        required: false
+    environment:
+      <<: *tls-env
+      LOGSVC_LISTEN: 0.0.0.0:10000
+      LOGSVC_BACKEND: pg
+      LOGSVC_PG_DELETION_REGISTRY: "1"
+      LOGSVC_PG_CA_FILE: /tls/ca.crt
+      LOGSVC_OBJECTS_DIR: /var/lib/logsvc/objects
+      LOGSVC_PUBLIC_BASE: https://next-log.madamelabs.com.br
+    ports:
+      - "127.0.0.1:8801:10000"
+    volumes:
+      - next-tls:/tls:ro
+      - next-log-objects:/var/lib/logsvc/objects
+    networks:
+      - next
+    depends_on:
+      next-db:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    restart: unless-stopped
+
+networks:
+  next:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.249.0/24
+
+volumes:
+  next-db:
+  next-tls:
+  next-log-objects:

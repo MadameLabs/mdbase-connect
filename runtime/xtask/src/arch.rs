@@ -94,6 +94,8 @@ pub const RULES: &[(&str, &[&str])] = &[
     // mdbase-core.wasm: the pure helpers (digests, JSON Schema, catalog, packs)
     // for the npm `@mdbase-dev/mdbase` package. Ships inside that package only.
     ("mdbase-wasm", &["mdbn-core"]),
+    // Task semantics for `mdbase tasks`: pure, reads the collection's task type and config.
+    ("mdbn-tasks", &[]),
     // The shared native composition of a collection folder (store, host lock,
     // identity, local-only drive loop) for the `mdbase` crate and the daemon.
     (
@@ -137,6 +139,8 @@ pub const RULES: &[(&str, &[&str])] = &[
             // The shared native composition of a collection folder (store, host
             // lock, host services) under the collection runtime.
             "mdbn-local-host",
+            // Task semantics for `mdbase tasks` (pure, no internal deps).
+            "mdbn-tasks",
         ],
     ),
     ("xtask", &[]),
@@ -154,6 +158,7 @@ pub const PORTABLE: &[&str] = &[
     "mdbn-store-file",
     "mdbn-wasm",
     "mdbase-wasm",
+    "mdbn-tasks",
 ];
 
 /// Additional crates whose *library* must still be deterministic.

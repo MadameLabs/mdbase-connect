@@ -59,6 +59,10 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// Entry point for the `mdbase` binary.
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
+    // The conformance adapter's entry point needs no profile, daemon or collection.
+    if let Command::Tasks(crate::tasks::TasksCmd::Exec { operation }) = &cli.command {
+        return crate::tasks::exec(operation);
+    }
     #[cfg(unix)]
     {
         let direct_exit =
@@ -83,6 +87,11 @@ pub fn main() -> ExitCode {
     let profile = match Profile::resolve(cli.state_dir.as_deref()) {
         Ok(p) => p,
         Err(e) => {
+            // The SessionStart gate never fails: it answers with its envelope even
+            // when no profile can be resolved.
+            if let Command::Tasks(crate::tasks::TasksCmd::Gate { agent, .. }) = &cli.command {
+                return crate::tasks::gate_without_profile(agent, &e.to_string());
+            }
             eprintln!("error: {e}");
             return ExitCode::from(2);
         }

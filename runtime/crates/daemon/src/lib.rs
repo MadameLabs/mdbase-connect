@@ -70,6 +70,7 @@ pub mod session;
 mod session_diagnostics;
 pub mod sync;
 pub mod sync_failure;
+mod tasks;
 pub mod trust;
 pub mod update;
 pub mod watch;

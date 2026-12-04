@@ -1714,3 +1714,51 @@ impl CollectionHost {
         release
     }
 }
+
+/// A runtime that opened with Connect and was ready online keeps serving when
+/// Connect goes away, as an offline open would.
+#[test]
+fn offline_cache_after_an_online_open() {
+    use crate::runtime::OfflineCache;
+    use mdbn_wire::client::Connection::*;
+
+    let mut c = OfflineCache::new(false);
+    assert!(!c.cached(), "opened online: Connect decides");
+    c.observe(Online, false);
+    assert!(!c.cached(), "not ready yet: nothing verified");
+    c.observe(Offline, false);
+    assert!(!c.cached(), "away before ever serving: still waits for Connect");
+    c.observe(Online, true);
+    assert!(c.cached(), "ready online: membership was verified");
+    c.observe(Connecting, false);
+    assert!(c.cached(), "it holds for the runtime's life");
+
+    assert!(OfflineCache::new(true).cached(), "an offline open starts verified");
+}
+
+/// The readiness of a runtime that served online and then lost Connect: it
+/// stays ready while away and follows Connect again once it is back.
+#[test]
+fn readiness_survives_losing_connect_after_serving() {
+    use crate::runtime::{OfflineCache, synced_ready};
+    use mdbn_wire::client::{Connection::*, IncidentKind as K};
+    let mut cache = OfflineCache::new(false);
+    let seq = [
+        (status(9, 9, Connecting, &[]), false, Readiness::Pending), // never served
+        (status(9, 9, Online, &[]), true, Readiness::Ready),
+        (status(9, 9, Connecting, &[]), false, Readiness::Ready),
+        (status(9, 9, Offline, &[]), false, Readiness::Ready),
+        (status(9, 12, Online, &[]), false, Readiness::Pending), // back, behind the head
+        (status(12, 12, Online, &[]), true, Readiness::Ready),
+        (
+            status(12, 12, Offline, &[K::AccessRevoked]),
+            false,
+            Readiness::Failed("sync_revoked"),
+        ),
+    ];
+    for (s, caught_up, want) in seq {
+        let now = readiness_of(synced_ready(&s, None, caught_up, cache.cached()), &s);
+        assert_eq!(now, want, "{:?}", s.connection);
+        cache.observe(s.connection, now == Readiness::Ready);
+    }
+}

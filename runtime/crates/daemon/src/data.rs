@@ -54,10 +54,10 @@ const OPENING_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) struct Target {
     /// The collection folder (default: the current directory).
     #[arg(short = 'C', long, value_name = "PATH")]
-    root: Option<PathBuf>,
+    pub(crate) root: Option<PathBuf>,
     /// A collection registered with the daemon: ID, ID prefix or name.
     #[arg(short = 'c', long, value_name = "COLLECTION", conflicts_with = "root")]
-    collection: Option<String>,
+    pub(crate) collection: Option<String>,
 }
 
 /// The data commands.
@@ -460,7 +460,7 @@ pub(crate) async fn run(
 /// transport takes only these: device approval and the other host-only methods
 /// cannot be reached from a data command.
 #[derive(Debug, Clone, Copy)]
-enum Method {
+pub(crate) enum Method {
     Get,
     Query,
     Validate,
@@ -481,7 +481,7 @@ impl Method {
 }
 
 /// Where requests go.
-enum Transport {
+pub(crate) enum Transport {
     /// A host session on the daemon's replica endpoint.
     Daemon {
         session: ClientSession<BoxStream>,
@@ -511,7 +511,7 @@ impl Transport {
     }
 
     /// One request, answered.
-    async fn call(&mut self, method: Method, params: Cbor) -> Result<Cbor, ClientError> {
+    pub(crate) async fn call(&mut self, method: Method, params: Cbor) -> Result<Cbor, ClientError> {
         let request = ClientRequest {
             id: 0,
             method: method.name().into(),
@@ -613,7 +613,7 @@ fn hello() -> ClientRequest {
 }
 
 /// Resolve the target and open a session on it.
-async fn open(target: &Target, profile: &Profile) -> Result<Transport, ClientError> {
+pub(crate) async fn open(target: &Target, profile: &Profile) -> Result<Transport, ClientError> {
     if let Some(arg) = &target.collection {
         let list = crate::cli::collections(profile).await?;
         let status = crate::cli::pick(&list, arg)?.clone();
@@ -659,7 +659,11 @@ async fn open(target: &Target, profile: &Profile) -> Result<Transport, ClientErr
     in_process(&root)
 }
 
-/// A host session on the daemon's replica endpoint, once the collection is ready.
+/// Whether a listed collection state is one the daemon serves sessions in.
+/// `Syncing` is only an observed form of `Ready` (see
+/// [`CollectionState::observed`]): the collection is serving, with sync work
+/// unfinished, so a session must not be refused for it.
+/// A host session on the daemon's replica endpoint, once the collection is serving.
 async fn daemon(profile: &Profile, mut status: CollectionStatus) -> Result<Transport, ClientError> {
     let deadline = tokio::time::Instant::now() + OPENING_TIMEOUT;
     while status.state == CollectionState::Opening && tokio::time::Instant::now() < deadline {
@@ -742,12 +746,37 @@ fn not_ready(status: &CollectionStatus) -> ControlError {
     )
 }
 
+/// Where an in-process host keeps `root`'s index and identity.
+/// `MDBASE_FOLDER_STATE_DIR` moves them out of `<root>/.mdbase/library`, one
+/// subdir per folder, for collections on storage that cannot hold a 0600
+/// file: Android's shared storage is FUSE, ignores `chmod`, and the identity
+/// holds key seeds. Unset, the default stays.
+fn folder_state_dir(root: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    folder_state_dir_in(std::env::var_os("MDBASE_FOLDER_STATE_DIR"), &root)
+}
+
+fn folder_state_dir_in(base: Option<std::ffi::OsString>, root: &Path) -> Option<PathBuf> {
+    let name: String = root
+        .to_string_lossy()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Some(PathBuf::from(base?).join(name))
+}
+
 /// Open `root` in process and start a host session on it.
 fn in_process(root: &Path) -> Result<Transport, ClientError> {
     let mut folder = mdbn_local_host::open_folder(
         root,
         &FolderOptions {
-            state_dir: None,
+            state_dir: folder_state_dir(root),
             desktop: true,
             timezone: None,
             take_over: false,
@@ -842,12 +871,12 @@ fn problem(p: &Problem) -> ControlError {
     }
 }
 
-fn decode<T: Wire>(c: &Cbor) -> Result<T, ControlError> {
+pub(crate) fn decode<T: Wire>(c: &Cbor) -> Result<T, ControlError> {
     T::from_cbor(c).map_err(|e| ControlError::internal(format!("unreadable result: {e:?}")))
 }
 
 /// Request params: a map keyed 0, 1, … in order, skipping nulls.
-fn params(values: Vec<Cbor>) -> Cbor {
+pub(crate) fn params(values: Vec<Cbor>) -> Cbor {
     Cbor::Map(
         values
             .into_iter()
@@ -858,7 +887,7 @@ fn params(values: Vec<Cbor>) -> Cbor {
     )
 }
 
-fn include(body: bool, document: bool, diagnostics: bool) -> Include {
+pub(crate) fn include(body: bool, document: bool, diagnostics: bool) -> Include {
     Include {
         effective: None,
         body: Some(body),
@@ -867,7 +896,7 @@ fn include(body: bool, document: bool, diagnostics: bool) -> Include {
     }
 }
 
-fn field(c: &Cbor, key: u64) -> Option<&Cbor> {
+pub(crate) fn field(c: &Cbor, key: u64) -> Option<&Cbor> {
     match c {
         Cbor::Map(m) => m
             .iter()
@@ -890,7 +919,7 @@ fn text(c: &Cbor, key: u64) -> Option<String> {
 /// path; the transport resolves each to its ID on the same route.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum WriteOp {
+pub(crate) enum WriteOp {
     Create {
         path: Option<String>,
         #[serde(rename = "type")]
@@ -1001,15 +1030,20 @@ struct Planned {
     to: Option<String>,
 }
 
-/// Apply `ops` as one mutation, waiting until it is in the files.
-async fn submit(
-    target: &Target,
-    profile: &Profile,
-    json: bool,
+/// What a mutation wrote: the receipt, and what each op was for the report.
+pub(crate) struct Applied {
+    pub(crate) receipt: Receipt,
+    planned: Vec<Planned>,
+}
+
+/// Sends `ops` as one mutation and waits until it is in the files. A rejected
+/// mutation is an error. Any other receipt is returned for the caller to read: a
+/// held or merged write is not a failure here.
+pub(crate) async fn apply(
+    t: &mut Transport,
     ops: Vec<WriteOp>,
     dry_run: bool,
-) -> Result<ExitCode, ClientError> {
-    let mut t = open(target, profile).await?;
+) -> Result<Applied, ClientError> {
     let now = mdbn_local_host::host::now_ms();
     let mut wire_ops = Vec::with_capacity(ops.len());
     let mut planned = Vec::with_capacity(ops.len());
@@ -1043,7 +1077,7 @@ async fn submit(
                 body,
                 if_revision,
             } => {
-                let id = record_id(&mut t, &path).await?;
+                let id = record_id(t, &path).await?;
                 let (unset, set): (Map<String, Value>, Map<String, Value>) =
                     fields.into_iter().partition(|(_, v)| v.is_null());
                 planned.push(Planned {
@@ -1068,7 +1102,7 @@ async fn submit(
                 }));
             }
             WriteOp::Delete { path, if_revision } => {
-                let id = record_id(&mut t, &path).await?;
+                let id = record_id(t, &path).await?;
                 planned.push(Planned {
                     verb: ("deleted", "delete"),
                     id,
@@ -1087,7 +1121,7 @@ async fn submit(
                 update_refs,
                 if_revision,
             } => {
-                let id = record_id(&mut t, &from).await?;
+                let id = record_id(t, &from).await?;
                 planned.push(Planned {
                     verb: ("renamed", "rename"),
                     id,
@@ -1148,6 +1182,19 @@ async fn submit(
         }
         _ => {}
     }
+    Ok(Applied { receipt, planned })
+}
+
+/// Apply `ops` as one mutation, waiting until it is in the files.
+async fn submit(
+    target: &Target,
+    profile: &Profile,
+    json: bool,
+    ops: Vec<WriteOp>,
+    dry_run: bool,
+) -> Result<ExitCode, ClientError> {
+    let mut t = open(target, profile).await?;
+    let Applied { receipt, planned } = apply(&mut t, ops, dry_run).await?;
     let records = receipt.records.unwrap_or_default();
     if json {
         let mut output = json!({
@@ -1369,11 +1416,11 @@ fn count(n: usize, noun: &str) -> String {
 
 // ---- types -----------------------------------------------------------------------
 
-struct TypeSummary {
-    name: String,
+pub(crate) struct TypeSummary {
+    pub(crate) name: String,
     path: String,
     version: Option<i64>,
-    definition: Option<Value>,
+    pub(crate) definition: Option<Value>,
     schema: Option<Value>,
 }
 
@@ -1394,7 +1441,7 @@ impl TypeSummary {
 }
 
 /// `describe`'s types (`replica/src/frames.rs`, `describe_cbor`).
-fn types(result: &Cbor) -> Result<Vec<TypeSummary>, ControlError> {
+pub(crate) fn types(result: &Cbor) -> Result<Vec<TypeSummary>, ControlError> {
     let Some(Cbor::Array(types)) = field(result, 1) else {
         return Err(ControlError::internal("unreadable describe result"));
     };
@@ -1485,7 +1532,7 @@ fn issue_json(i: &Issue) -> Value {
     v
 }
 
-fn map_json(m: &DataMap<WireValue>) -> Value {
+pub(crate) fn map_json(m: &DataMap<WireValue>) -> Value {
     Value::Object(m.0.iter().map(|(k, v)| (k.clone(), to_json(v))).collect())
 }
 
@@ -1503,7 +1550,7 @@ fn to_json(v: &WireValue) -> Value {
     }
 }
 
-fn to_wire(v: &Value) -> WireValue {
+pub(crate) fn to_wire(v: &Value) -> WireValue {
     match v {
         Value::Null => WireValue::Null,
         Value::Bool(b) => WireValue::Bool(*b),
@@ -1522,3 +1569,5 @@ fn to_wire(v: &Value) -> WireValue {
 #[cfg(test)]
 #[path = "cli/record_json_tests.rs"]
 mod record_json_tests;
+#[path = "data_tests.rs"]
+mod tests;
