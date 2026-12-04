@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# preparar-vm.sh: deixa a VM da Oracle (Ampere A1, Ubuntu 24.04 aarch64, Always Free)
-# pronta para receber a stack "mdbase next". Não sobe a stack nem configura túnel ou
-# Tailscale: só instala e prepara.
+# preparar-vm.sh: deixa a VPS (Contabo Cloud VPS 10, Ubuntu 24.04 x86_64) pronta para
+# receber a stack "mdbase next". Não sobe a stack nem configura túnel ou Tailscale: só
+# instala e prepara. Nasceu para a Oracle (aarch64), abandonada em 2026-12-04.
 #
-# Uso, do Arthur-PC:
-#   ssh ubuntu@<ip-publico> 'sudo bash -s' < deploy/madamelabs-next/oracle/preparar-vm.sh
+# Uso, do Arthur-PC (a Contabo entrega só o root, com a chave SSH escolhida na compra):
+#   ssh root@<ip-publico> 'bash -s' < deploy/madamelabs-next/vps/preparar-vm.sh
 #
 # Idempotente: pode rodar de novo. Faz:
+#   0. cria o usuário de trabalho, com sudo e a mesma chave SSH do root, se não existir;
 #   1. confere arquitetura e sistema;
 #   2. fuso de São Paulo e hostname;
 #   3. atualiza o sistema e liga as atualizações de segurança automáticas;
@@ -14,12 +15,14 @@
 #   5. Docker CE e Compose do repositório oficial, com rotação de log;
 #   6. Tailscale e cloudflared dos repositórios oficiais, instalados e não configurados;
 #   7. clone do fork MadameLabs/mdbase-connect (público) na branch da stack;
-#   8. /opt/mdbase-next (root, 700) para compose, segredos e backups.
+#   8. /opt/mdbase-next (root, 700) para compose, segredos e backups;
+#   9. firewall (ufw): entrada só pela tailnet e pela 22, que se fecha depois do Tailscale.
+#      A Contabo não tem firewall de rede no plano; as portas da stack ficam em 127.0.0.1.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-USUARIO=ubuntu
-HOSTNAME_VM=madamelabs-oracle
+USUARIO=madamelabs
+HOSTNAME_VM=madamelabs-vps
 FUSO=America/Sao_Paulo
 REPO=https://github.com/MadameLabs/mdbase-connect.git
 BRANCH=madamelabs/stack-next-v0.9.3
@@ -32,10 +35,17 @@ log() { printf '[preparar-vm] %s\n' "$*"; }
 falha() { printf '[preparar-vm] FALHA: %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || falha "rode como root (sudo bash -s)"
-[[ $(uname -m) == aarch64 ]] || falha "esperava aarch64, veio $(uname -m)"
+[[ $(uname -m) == x86_64 ]] || falha "esperava x86_64, veio $(uname -m)"
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || falha "esperava Ubuntu 24.04, veio $PRETTY_NAME"
-id "$USUARIO" >/dev/null 2>&1 || falha "usuário $USUARIO não existe"
+if ! id "$USUARIO" >/dev/null 2>&1; then
+  log "0/8 usuário $USUARIO, com sudo sem senha e a chave SSH do root"
+  [[ -s /root/.ssh/authorized_keys ]] || falha "root sem authorized_keys: contrate com chave SSH"
+  useradd -m -s /bin/bash -G sudo "$USUARIO"
+  install -d -m 700 -o "$USUARIO" -g "$USUARIO" "/home/$USUARIO/.ssh"
+  install -m 600 -o "$USUARIO" -g "$USUARIO" /root/.ssh/authorized_keys "/home/$USUARIO/.ssh/authorized_keys"
+  echo "$USUARIO ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-$USUARIO"; chmod 440 "/etc/sudoers.d/90-$USUARIO"
+fi
 
 log "1/8 fuso $FUSO e hostname $HOSTNAME_VM"
 timedatectl set-timezone "$FUSO"
@@ -44,7 +54,7 @@ hostnamectl set-hostname "$HOSTNAME_VM"
 log "2/8 sistema atualizado e atualizações de segurança automáticas"
 apt-get update -q
 apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade
-apt-get -q -y install ca-certificates curl gnupg git jq htop unattended-upgrades
+apt-get -q -y install ca-certificates curl gnupg git jq htop unattended-upgrades ufw
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'CONF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -107,7 +117,14 @@ fi
 log "7/8 $DESTINO (root, 700)"
 install -d -m 0700 -o root -g root "$DESTINO"
 
-log "8/8 conferência"
+log "8/8 firewall: entrada só pela tailnet e pela 22 (provisória)"
+ufw default deny incoming >/dev/null
+ufw default allow outgoing >/dev/null
+ufw allow in on tailscale0 >/dev/null
+ufw allow 22/tcp >/dev/null
+ufw --force enable >/dev/null
+
+log "conferência"
 printf '   %-12s %s\n' \
   sistema "$PRETTY_NAME ($(uname -m))" \
   memória "$(free -h | awk '/^Mem:/{print $2}') + swap $(free -h | awk '/^Swap:/{print $2}')" \
@@ -120,7 +137,8 @@ printf '   %-12s %s\n' \
 cat <<'FIM'
 
 [preparar-vm] Pronto. Falta, à mão:
-  1. Tailscale: sudo tailscale up --ssh --hostname madamelabs-oracle  (abre um link para aprovar na tailnet)
-  2. Depois do Tailscale de pé, fechar a porta 22 pública na security list da Oracle.
+  1. Tailscale: sudo tailscale up --ssh --hostname madamelabs-vps  (abre um link para aprovar na tailnet)
+  2. Depois de entrar pela tailnet: sudo ufw delete allow 22/tcp  (fecha a 22 pública)
+     e, em /etc/ssh/sshd_config.d/, PermitRootLogin no e PasswordAuthentication no.
   3. cloudflared: o túnel entra com a stack (próximo passo), não aqui.
 FIM
