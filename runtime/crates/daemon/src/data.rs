@@ -1569,5 +1569,6 @@ pub(crate) fn to_wire(v: &Value) -> WireValue {
 #[cfg(test)]
 #[path = "cli/record_json_tests.rs"]
 mod record_json_tests;
+#[cfg(test)]
 #[path = "data_tests.rs"]
 mod tests;
