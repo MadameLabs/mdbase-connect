@@ -98,6 +98,9 @@ export class NextGateway {
     for (let retry = 0; ; retry++) {
       const session = await this.session(connection, accessToken, signal);
       if (session === LEGACY) return LEGACY;
+      // Madame Labs: restart the idle time when the call begins, not only when it ends,
+      // so the idle timer cannot close the session under a call it is running.
+      this.touch(connection.id, session);
       try {
         return await execute(session.client, connection, operation, input, requestId, memo, signal);
       } catch (error) {
