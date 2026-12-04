@@ -22,7 +22,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 USUARIO=madamelabs
-HOSTNAME_VM=cloud-labs
+HOSTNAME_VM=cloudlabs
 FUSO=America/Sao_Paulo
 REPO=https://github.com/MadameLabs/mdbase-connect.git
 BRANCH=madamelabs/stack-next-v0.9.3
@@ -137,7 +137,7 @@ printf '   %-12s %s\n' \
 cat <<'FIM'
 
 [preparar-vm] Pronto. Falta, à mão:
-  1. Tailscale: sudo tailscale up --ssh --hostname cloud-labs  (abre um link para aprovar na tailnet)
+  1. Tailscale: sudo tailscale up --ssh --hostname cloudlabs  (abre um link para aprovar na tailnet)
   2. Depois de entrar pela tailnet: sudo ufw delete allow 22/tcp  (fecha a 22 pública)
      e, em /etc/ssh/sshd_config.d/, PermitRootLogin no e PasswordAuthentication no.
   3. cloudflared: o túnel entra com a stack (próximo passo), não aqui.
