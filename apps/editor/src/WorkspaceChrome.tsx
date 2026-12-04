@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { Trans } from "@lingui/react/macro";
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
@@ -30,7 +31,7 @@ export function PathLabel({ path }: { path: string }) {
   </span>;
 }
 
-export function SaveIndicator({ state, activity, detail, identity, savedOnDevice, onCancel, onRetry }: { state: SaveState; activity?: NoteActivity; detail?: string; identity?: string; savedOnDevice?: boolean; onCancel?: () => void; onRetry?: () => void }) {
+export function SaveIndicator({ state, activity, detail, identity, savedOnDevice, onCancel, onRetry, retryLabel }: { retryLabel?: string; state: SaveState; activity?: NoteActivity; detail?: string; identity?: string; savedOnDevice?: boolean; onCancel?: () => void; onRetry?: () => void }) {
   useLingui();
   const attention = state === "conflict" || state === "error";
   const routineSave = !attention && state !== "recovery" && (activity === "saving" || activity === "properties" || (!activity && state === "saving"));
@@ -50,7 +51,7 @@ export function SaveIndicator({ state, activity, detail, identity, savedOnDevice
   const label = attention ? t`Needs attention` : state === "recovery" ? t`Not confirmed yet`
     : detail ?? (activity ? activityLabels[activity] : t`Saving…`);
   const tone: SaveTone = attention ? "attention" : state === "recovery" ? "pending" : "saving";
-  return <div className="save-indicator"><SaveNotice tone={tone} label={label} />{state === "error" && onRetry && <button className="cancel-operation mdbase-button is-secondary" onClick={onRetry}><Trans>Retry save</Trans></button>}{onCancel && <button className="cancel-operation mdbase-button is-secondary" onClick={onCancel}><Trans>Cancel</Trans></button>}</div>;
+  return <div className="save-indicator"><SaveNotice tone={tone} label={label} />{state === "error" && onRetry && <button className="cancel-operation mdbase-button is-secondary" onClick={onRetry}>{retryLabel ?? t`Retry save`}</button>}{onCancel && <button className="cancel-operation mdbase-button is-secondary" onClick={onCancel}><Trans>Cancel</Trans></button>}</div>;
 }
 export function BacklinksPanel({ id = "linked-from", notes, types, loading, error, onRetry, onOpen, mentions = [], mentionsLoading, mentionsError, onFindMentions, onRetryMentions, onLinkMention, linking }: {
   /** Unique on the page: each editor pane has its own. */
@@ -141,7 +142,7 @@ export function OutlinePanel({ body, onReveal, onClose }: { body: string; onReve
   const headings = useMemo(() => noteHeadings(body), [body]);
   return <Dialog open title={t`Document outline`} className="outline-panel" onClose={onClose}>
     <nav aria-label={t`Document outline`}>
-      {headings.length ? headings.map((heading) => <button key={heading.line} data-marker={"#".repeat(heading.level)} onClick={() => { onClose(); onReveal(heading.line); }}>{heading.text}</button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
+      {headings.length ? headings.map((heading) => <button key={heading.line} data-marker={"#".repeat(heading.level)} onClick={() => { flushSync(onClose); onReveal(heading.line); }}>{heading.text}</button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
     </nav>
   </Dialog>;
 }
