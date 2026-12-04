@@ -236,6 +236,37 @@ describe("NextGateway", () => {
       setup.gateway.close();
     });
 
+    // The relay revalidates a pipe with the access token it was opened with, and closes
+    // it as grant_inactive once that token expires, although the grant still stands.
+    it("is opened again with a renewed access token, without closing the one before under its calls", async () => {
+      const setup = await fixture([routed, routed], 200, true);
+      const firstClose = vi.fn();
+      setup.open.mockResolvedValueOnce({ query: vi.fn(async () => ({ records: [], complete: true, asOf: 1 })), close: firstClose } as unknown as MdbaseClient);
+      await expect(setup.gateway.run(connection, "access-1", "query", {}, "req-1")).resolves.toEqual(emptyPage);
+      await expect(setup.gateway.run(connection, "access-2", "query", {}, "req-2")).resolves.toEqual(emptyPage);
+      expect(setup.open).toHaveBeenCalledTimes(2);
+      expect(setup.open.mock.calls[1]![0].token.value).toBe("access-2");
+      expect(firstClose).not.toHaveBeenCalled();
+      await expect(setup.gateway.run(connection, "access-2", "query", {}, "req-3")).resolves.toEqual(emptyPage);
+      expect(setup.open).toHaveBeenCalledTimes(2);
+      setup.gateway.close();
+    });
+
+    it("is not reused after the relay closed it as grant_inactive", async () => {
+      const device = { status: 200, body: { ...routed.body, targets: [{ kind: "desktop" }] } };
+      const setup = await fixture([device, device], 200, true);
+      const firstClose = vi.fn();
+      setup.open.mockResolvedValueOnce({
+        query: vi.fn(async () => { throw mdbaseError("forbidden", "relay: grant inactive", { reason: "grant_inactive" }); }),
+        close: firstClose
+      } as unknown as MdbaseClient);
+      await expect(setup.gateway.run(connection, "access", "query", {}, "req-1")).rejects.toMatchObject({ code: "grant_inactive" });
+      expect(firstClose).toHaveBeenCalledTimes(1);
+      await expect(setup.gateway.run(connection, "access", "query", {}, "req-2")).resolves.toEqual(emptyPage);
+      expect(setup.open).toHaveBeenCalledTimes(2);
+      setup.gateway.close();
+    });
+
     it("is opened once for calls that arrive together", async () => {
       const setup = await fixture([routed, routed], 200, true);
       await Promise.all([
