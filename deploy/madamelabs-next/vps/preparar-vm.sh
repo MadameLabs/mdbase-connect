@@ -20,6 +20,8 @@
 #      A Contabo não tem firewall de rede no plano; as portas da stack ficam em 127.0.0.1.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+# Na primeira subida o unattended-upgrades segura o dpkg por minutos: esperar a vez.
+APT_ESPERA=(-o DPkg::Lock::Timeout=900)
 
 USUARIO=madamelabs
 HOSTNAME_VM=cloudlabs
@@ -52,9 +54,9 @@ timedatectl set-timezone "$FUSO"
 hostnamectl set-hostname "$HOSTNAME_VM"
 
 log "2/8 sistema atualizado e atualizações de segurança automáticas"
-apt-get update -q
-apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade
-apt-get -q -y install ca-certificates curl gnupg git jq htop unattended-upgrades ufw
+apt-get "${APT_ESPERA[@]}" update -q
+apt-get "${APT_ESPERA[@]}" -q -y -o Dpkg::Options::=--force-confold full-upgrade
+apt-get "${APT_ESPERA[@]}" -q -y install ca-certificates curl gnupg git jq htop unattended-upgrades ufw
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'CONF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -88,8 +90,8 @@ curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings
 echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" \
   > /etc/apt/sources.list.d/cloudflared.list
 
-apt-get update -q
-apt-get -q -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin tailscale cloudflared
+apt-get "${APT_ESPERA[@]}" update -q
+apt-get "${APT_ESPERA[@]}" -q -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin tailscale cloudflared
 install -d -m 0755 /etc/docker
 if [[ ! -f /etc/docker/daemon.json ]]; then
   cat > /etc/docker/daemon.json <<'CONF'
