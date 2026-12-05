@@ -3,6 +3,7 @@
 # Testa um backup do backup.sh sem tocar em nada: decifra, sobe um Postgres descartável
 # (docker run --rm, sem porta publicada), restaura os dois bancos, recalcula a contagem exata
 # por tabela com a mesma consulta do backup.sh e compara com o contagem.tsv gravado junto.
+# Confere também os objetos do log, quando o backup os traz (desde 2026-12-04).
 # Sai com 0 só se as duas contagens forem iguais. Roda no Arthur-PC, sem root.
 # Nenhum segredo é impresso: a chave vai por arquivo ao gpg, a senha do Postgres é aleatória e descartada.
 set -euo pipefail
@@ -32,6 +33,9 @@ gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$CHAVE" \
     --decrypt --output "$TMP/backup.tar.gz" "$ARQUIVO" 2>"$TMP/gpg.err" \
   || falha "não decifrou (chave errada ou arquivo corrompido): $(tail -n1 "$TMP/gpg.err")"
 mkdir "$TMP/x"
+# Lista o pacote uma vez: `tar -t | grep -q` com pipefail dá falso negativo quando o grep sai antes
+# do tar terminar de listar (SIGPIPE), o que passou a acontecer com os objetos do log no pacote.
+tar -tzf "$TMP/backup.tar.gz" > "$TMP/conteudo.txt" || falha "o pacote do backup não lista"
 tar -C "$TMP/x" -xzf "$TMP/backup.tar.gz" mdbase_next.dump mdbase_next_log.dump contagem.tsv \
   || falha "o arquivo não tem mdbase_next.dump, mdbase_next_log.dump e contagem.tsv"
 # Bancos opcionais, cada um do seu papel: o do provedor hosted e o do gateway MCP entraram no
@@ -39,13 +43,30 @@ tar -C "$TMP/x" -xzf "$TMP/backup.tar.gz" mdbase_next.dump mdbase_next_log.dump 
 BANCOS=(mdbase_next mdbase_next_log)
 OPCIONAIS=()
 for banco in mdbase_next_hosted mdbase_next_mcp; do
-  if tar -tzf "$TMP/backup.tar.gz" | grep -qx "$banco.dump"; then
+  if grep -qx "$banco.dump" "$TMP/conteudo.txt"; then
     tar -C "$TMP/x" -xzf "$TMP/backup.tar.gz" "$banco.dump"
     BANCOS+=("$banco"); OPCIONAIS+=("$banco")
   else
     echo "aviso: backup sem $banco; restaurando sem ele"
   fi
 done
+
+# Objetos do serviço de log (volume next-log-objects), no backup desde 2026-12-04: o tar tem de
+# abrir inteiro e trazer o número de arquivos que o log-objects.txt registrou.
+if grep -qx 'log-objects.tar' "$TMP/conteudo.txt"; then
+  tar -C "$TMP/x" -xzf "$TMP/backup.tar.gz" log-objects.tar log-objects.txt \
+    || falha "o backup tem log-objects.tar sem o log-objects.txt"
+  esperado=$(awk '$1=="arquivos"{print $2}' "$TMP/x/log-objects.txt")
+  [[ $esperado =~ ^[0-9]+$ ]] || falha "log-objects.txt sem a linha 'arquivos N'"
+  mkdir "$TMP/objetos"
+  tar -C "$TMP/objetos" -xf "$TMP/x/log-objects.tar" 2>"$TMP/objetos.err" \
+    || falha "os objetos do log não extraem: $(tail -n1 "$TMP/objetos.err")"
+  achados=$(find "$TMP/objetos" -type f | wc -l)
+  [[ $achados -eq $esperado ]] || falha "objetos do log: $achados arquivos, o backup registrou $esperado"
+  echo "objetos do log: $achados arquivos, como registrado"
+else
+  echo "aviso: backup sem os objetos do log"
+fi
 
 docker run -d --rm --name "$NOME" --network none \
   -e POSTGRES_USER=mdbase_next -e POSTGRES_DB=mdbase_next \

@@ -6,7 +6,8 @@
 #      de outro dono);
 #   4. um backup antigo, de dois bancos, ainda restaura, com aviso;
 #   2. o arquivo com uma contagem adulterada sai com exit diferente de 0;
-#   3. a chave errada sai com exit diferente de 0.
+#   3. a chave errada sai com exit diferente de 0;
+#   5. objetos do log com menos arquivos que o registrado saem com exit diferente de 0.
 # Roda no Arthur-PC, sem root: precisa de docker e gpg.
 set -euo pipefail
 umask 077
@@ -55,6 +56,12 @@ docker exec "$NOME" pg_dump -Fc -U mdbase_next -d mdbase_next_mcp > "$TMP/fonte/
 } > "$TMP/fonte/contagem.tsv"
 grep -q $'^next_contas\t7$' "$TMP/fonte/contagem.tsv" || { cat "$TMP/fonte/contagem.tsv"; echo "FALHA: contagem da fonte inesperada"; exit 1; }
 
+# Objetos do log: três arquivos em subpastas, como o FsObjects grava.
+mkdir -p "$TMP/obj/ab" "$TMP/obj/cd"
+echo um > "$TMP/obj/ab/1"; echo dois > "$TMP/obj/ab/2"; echo tres > "$TMP/obj/cd/3"
+tar -C "$TMP/obj" -cf "$TMP/fonte/log-objects.tar" .
+printf 'arquivos 3\nbytes 14\n' > "$TMP/fonte/log-objects.txt"
+
 head -c 32 /dev/urandom | base64 > "$TMP/backup.key"
 head -c 32 /dev/urandom | base64 > "$TMP/errada.key"
 cifra() { tar -C "$1" -czf - $(cd "$1" && ls) \
@@ -64,6 +71,10 @@ cifra "$TMP/fonte" "$TMP/integro.tar.gz.gpg"
 cp -a "$TMP/fonte" "$TMP/adulterado"
 sed -i 's/^next_contas\t7$/next_contas\t8/' "$TMP/adulterado/contagem.tsv"
 cifra "$TMP/adulterado" "$TMP/adulterado.tar.gz.gpg"
+# Objetos do log incompletos: o manifesto diz 4 arquivos, o tar tem 3.
+cp -a "$TMP/fonte" "$TMP/objetos-faltando"
+printf 'arquivos 4\nbytes 14\n' > "$TMP/objetos-faltando/log-objects.txt"
+cifra "$TMP/objetos-faltando" "$TMP/objetos-faltando.tar.gz.gpg"
 # Backup antigo, de antes do provedor: dois dumps e a contagem sem a seção do terceiro banco.
 mkdir "$TMP/antigo"
 cp "$TMP/fonte/mdbase_next.dump" "$TMP/fonte/mdbase_next_log.dump" "$TMP/antigo/"
@@ -73,7 +84,8 @@ cifra "$TMP/antigo" "$TMP/antigo.tar.gz.gpg"
 if bash "$AQUI/restaurar-teste.sh" "$TMP/integro.tar.gz.gpg" "$TMP/backup.key" > "$TMP/s1.log" 2>&1; then
   grep -q $'next_contas\t7' "$TMP/s1.log" && grep -q $'ls_registros\t123' "$TMP/s1.log" \
     && grep -q $'hp_colecoes\t5' "$TMP/s1.log" && grep -q $'mcp_write_audit\t3' "$TMP/s1.log" \
-    && ok "íntegro: exit 0 e contagens impressas, com o banco do provedor" || { cat "$TMP/s1.log"; nok "íntegro: exit 0 sem as contagens"; }
+    && grep -q 'objetos do log: 3 arquivos' "$TMP/s1.log" \
+    && ok "íntegro: exit 0, contagens impressas, banco do provedor e objetos do log" || { cat "$TMP/s1.log"; nok "íntegro: exit 0 sem as contagens"; }
 else cat "$TMP/s1.log"; nok "íntegro: exit diferente de 0"; fi
 
 if bash "$AQUI/restaurar-teste.sh" "$TMP/adulterado.tar.gz.gpg" "$TMP/backup.key" > "$TMP/s2.log" 2>&1; then
@@ -90,6 +102,14 @@ if bash "$AQUI/restaurar-teste.sh" "$TMP/antigo.tar.gz.gpg" "$TMP/backup.key" > 
   grep -q 'sem mdbase_next_hosted' "$TMP/s4.log" && grep -q $'next_contas\t7' "$TMP/s4.log" \
     && ok "antigo: exit 0 com aviso" || { cat "$TMP/s4.log"; nok "antigo: exit 0 sem o aviso"; }
 else cat "$TMP/s4.log"; nok "antigo: exit diferente de 0"; fi
+
+if bash "$AQUI/restaurar-teste.sh" "$TMP/objetos-faltando.tar.gz.gpg" "$TMP/backup.key" > "$TMP/s5.log" 2>&1; then
+  cat "$TMP/s5.log"; nok "objetos faltando: exit 0"
+elif grep -q 'o backup registrou 4' "$TMP/s5.log"; then ok "objetos faltando: recusado pela conferência dos objetos"
+else cat "$TMP/s5.log"; nok "objetos faltando: recusado por outro motivo"; fi
+
+if grep -q 'backup sem os objetos do log' "$TMP/s4.log"; then ok "antigo: avisa que não tem os objetos do log"
+else nok "antigo: sem o aviso dos objetos do log"; fi
 
 docker ps -a --format '{{.Names}}' | grep -q '^mdbase-next-restaurar-teste-' \
   && nok "sobrou contêiner de restauração" || ok "nenhum contêiner de restauração sobrou"
