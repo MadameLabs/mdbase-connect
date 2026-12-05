@@ -108,6 +108,9 @@ struct ConnOut {
 /// The socket's hello token expired (the Durable Object's close code). The client
 /// reconnects with a fresh token.
 const CLOSE_EXPIRED: u16 = 4401;
+/// Keepalive for a connection with nothing to send: proxies in front of the
+/// gateway (Cloudflare cuts after 100 s) close a WebSocket that carries nothing.
+const PING_EVERY: Duration = Duration::from_secs(30);
 
 /// A gateway: the service plus connection state.
 pub struct Gateway {
@@ -352,6 +355,8 @@ where
     let w = out.clone();
     let (pong, mut pongs) = tokio::sync::mpsc::channel(1);
     let writer = tokio::spawn(async move {
+        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let next = w.outbox.lock().unwrap().pop();
             let msg = match next {
@@ -360,6 +365,7 @@ where
                 None => tokio::select! {
                     _ = w.wake.notified() => continue,
                     Some(()) = pongs.recv() => Message::Text("pong".into()),
+                    _ = ping.tick() => Message::Ping(Default::default()),
                 },
             };
             if sink.send(msg).await.is_err() {
@@ -857,5 +863,25 @@ mod conn_tests {
             Some(Message::Close(Some(f))) if f.code == CLOSE_EXPIRED && f.reason == "expired"
         ));
         assert!(gw.conns.lock().unwrap().is_empty());
+    }
+
+    /// Proxies (Cloudflare: 100 s) cut a WebSocket that carries nothing; a
+    /// silent peer must still see a ping before that.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_connection_is_pinged_before_proxies_cut_it() {
+        let label = "conn-keepalive";
+        let svc = Service::new(
+            MemBackend::default(),
+            MemObjects::default(),
+            testkit_config(label, "http://127.0.0.1"),
+        );
+        let gw = Gateway::new(AnyService::Mem(svc), false);
+        let frames = futures_util::stream::pending::<Result<Message, axum::Error>>();
+        let sent = Recorded::default();
+        let conn = tokio::spawn(conn_io(gw, sent.clone(), frames, Session::new(1, [6; 32])));
+        tokio::time::sleep(Duration::from_secs(95)).await;
+        let pings = sent.0.lock().unwrap().iter().filter(|m| matches!(m, Message::Ping(_))).count();
+        assert!(pings >= 2, "pings in 95 s: {pings}");
+        conn.abort();
     }
 }

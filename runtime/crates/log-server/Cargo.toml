@@ -19,6 +19,10 @@ getrandom = { version = "0.3", default-features = false }
 postgres-native-tls = "0.5"
 native-tls = "0.2"
 
+[dev-dependencies]
+# Paused clock for the keepalive test.
+tokio = { version = "1", features = ["test-util"] }
+
 [features]
 # Only the native conformance dev-dependency enables this. Never a release profile.
 test-support = []
