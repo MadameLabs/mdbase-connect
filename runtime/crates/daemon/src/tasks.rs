@@ -16,10 +16,11 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use mdbn_tasks::{
-    Binding, NewTask, OpenEntry, ProjectItem, ProjectsSummary, ReviewItem, TaskError, TaskView,
-    TasksConfig, filter_queue_by_owner, is_project_path, list_projects, parse_instant,
-    person_matches, project_assign, project_milestone, project_name, project_priority,
-    project_rename_status, project_review, project_status, projects_summary, resolve_person,
+    Binding, DateChange, DateEdit, NewTask, OpenEntry, ProjectItem, ProjectsSummary, ReviewItem,
+    TaskError, TaskView, TasksConfig, filter_queue_by_owner, is_project_path, list_projects,
+    localize, parse_instant, person_matches, project_assign, project_milestone, project_name,
+    project_priority, project_rename_status, project_review, project_status, projects_summary,
+    resolve_person,
 };
 use mdbn_wire::Wire;
 use mdbn_wire::cbor::Cbor;
@@ -85,6 +86,12 @@ pub(crate) enum TasksCmd {
         /// A project, by name or note (repeatable).
         #[arg(long = "projeto", value_name = "X")]
         projeto: Vec<String>,
+        /// The start date (`scheduled`): `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+        #[arg(long, value_name = "D")]
+        inicio: Option<String>,
+        /// The due date (`due`): `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+        #[arg(long, value_name = "D")]
+        prazo: Option<String>,
     },
     /// Turn an existing note into a task.
     Promote {
@@ -101,6 +108,12 @@ pub(crate) enum TasksCmd {
         /// A project, by name or note (repeatable).
         #[arg(long = "projeto", value_name = "X")]
         projeto: Vec<String>,
+        /// The start date (`scheduled`): `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+        #[arg(long, value_name = "D")]
+        inicio: Option<String>,
+        /// The due date (`due`): `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+        #[arg(long, value_name = "D")]
+        prazo: Option<String>,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -116,6 +129,27 @@ pub(crate) enum TasksCmd {
         /// The day it was completed (closed statuses only; default: today).
         #[arg(long, value_name = "D")]
         completed_date: Option<String>,
+        #[command(flatten)]
+        write: TaskWrite,
+    },
+    /// Set or clear a task's start (`scheduled`) and due (`due`) dates.
+    SetDates {
+        #[command(flatten)]
+        target: Target,
+        /// Task path.
+        path: String,
+        /// The start date: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+        #[arg(long, value_name = "D", conflicts_with = "limpar_inicio")]
+        inicio: Option<String>,
+        /// The due date: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+        #[arg(long, value_name = "D", conflicts_with = "limpar_prazo")]
+        prazo: Option<String>,
+        /// Remove the start date.
+        #[arg(long = "limpar-inicio")]
+        limpar_inicio: bool,
+        /// Remove the due date.
+        #[arg(long = "limpar-prazo")]
+        limpar_prazo: bool,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -393,6 +427,26 @@ pub(crate) struct TaskWrite {
     if_revision: Option<String>,
 }
 
+/// The date changes the options ask for: a given date sets (a local datetime gets
+/// the offset of `now`), a `--limpar-*` clears.
+fn date_edit(
+    inicio: Option<String>,
+    limpar_inicio: bool,
+    prazo: Option<String>,
+    limpar_prazo: bool,
+    now: &str,
+) -> DateEdit {
+    let change = |value: Option<String>, clear: bool| match (value, clear) {
+        (Some(v), _) => Some(DateChange::Set(localize(&v, now))),
+        (None, true) => Some(DateChange::Clear),
+        (None, false) => None,
+    };
+    DateEdit {
+        scheduled: change(inicio, limpar_inicio),
+        due: change(prazo, limpar_prazo),
+    }
+}
+
 /// `tasks exec <operation>`: reads the input object from stdin, prints the envelope.
 /// Needs no profile, daemon or collection. Failures, including a panic in the
 /// operation, come back as an envelope with exit 0.
@@ -578,13 +632,16 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             responsavel,
             marca,
             projeto,
+            inicio,
+            prazo,
         } => {
-            let mut s = Session::open(&target, profile, false).await?;
+            let mut s = Session::open(&target, profile, true).await?;
             let new = NewTask {
                 title,
                 assignees: responsavel,
                 brand: marca,
                 projects: projeto,
+                dates: date_edit(inicio, false, prazo, false, &s.now()?),
             };
             let op = mdbn_tasks::create(&s.binding, &s.config(), &new)?;
             s.check_op_people(&op).await?;
@@ -603,6 +660,8 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             responsavel,
             marca,
             projeto,
+            inicio,
+            prazo,
             write,
         } => {
             let mut s = Session::open(&target, profile, true).await?;
@@ -612,6 +671,7 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
                 assignees: responsavel,
                 brand: marca,
                 projects: projeto,
+                dates: date_edit(inicio, false, prazo, false, &s.now()?),
             };
             let now = s.now()?.to_string();
             let op = mdbn_tasks::promote(&s.binding, &s.config(), &note, &new, &now)?;
@@ -634,6 +694,22 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
                 completed_date.as_deref(),
                 s.today()?,
             )?;
+            s.write(&path, vec![op], write.if_revision.as_deref()).await
+        }
+        TasksCmd::SetDates {
+            target,
+            path,
+            inicio,
+            prazo,
+            limpar_inicio,
+            limpar_prazo,
+            write,
+        } => {
+            let mut s = Session::open(&target, profile, true).await?;
+            let view = s.view(&path).await?;
+            let now = s.now()?.to_string();
+            let edit = date_edit(inicio, limpar_inicio, prazo, limpar_prazo, &now);
+            let op = mdbn_tasks::set_dates(&s.binding, &view, &edit)?;
             s.write(&path, vec![op], write.if_revision.as_deref()).await
         }
         TasksCmd::LinkProject {

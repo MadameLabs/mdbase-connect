@@ -2,7 +2,8 @@
 //! reading person and brand names into assignees.
 
 use mdbn_tasks::{
-    Binding, NewTask, TaskView, TasksConfig, create, path_for, promote, resolve_person,
+    Binding, DateChange, DateEdit, NewTask, TaskView, TasksConfig, create, path_for, promote,
+    resolve_person,
 };
 use serde_json::{Map, Value, json};
 
@@ -23,6 +24,7 @@ fn nova(title: &str) -> NewTask {
         assignees: Vec::new(),
         brand: None,
         projects: Vec::new(),
+        dates: DateEdit::default(),
     }
 }
 
@@ -165,6 +167,7 @@ fn criar_grava_pessoa_marca_e_projeto_como_wikilink() {
         assignees: vec!["labs".to_string()],
         brand: Some("Madame Labs".to_string()),
         projects: vec!["mdbase-tasks".to_string(), "[[mdbase-tasks]]".to_string()],
+        dates: DateEdit::default(),
     };
     let op = create(&b, &c, &n).expect("creates");
     assert_eq!(
@@ -211,6 +214,7 @@ fn promover_mantem_pessoas_e_projetos_da_nota() {
         assignees: vec!["arthur".to_string()],
         brand: None,
         projects: vec!["Projeto".to_string(), "Outro".to_string()],
+        dates: DateEdit::default(),
     };
     let op = promote(&b, &c, &t, &n, AGORA).expect("promotes");
     assert_eq!(
@@ -245,6 +249,7 @@ fn promover_recusa_responsavel_antigo() {
         assignees: vec!["Madame_Labs".to_string()],
         brand: None,
         projects: Vec::new(),
+        dates: DateEdit::default(),
     };
     let err = promote(&b, &c, &nota(json!({})), &n, AGORA).expect_err("refused");
     assert_eq!(err.code, "responsavel_antigo");
@@ -360,4 +365,79 @@ fn promover_nao_sobrescreve_data_de_criacao() {
         "{:?}",
         campos(&op)
     );
+}
+
+fn com_datas(inicio: Option<&str>, prazo: Option<&str>) -> NewTask {
+    NewTask {
+        dates: DateEdit {
+            scheduled: inicio.map(|d| DateChange::Set(d.to_string())),
+            due: prazo.map(|d| DateChange::Set(d.to_string())),
+        },
+        ..nova("Com datas")
+    }
+}
+
+#[test]
+fn criar_grava_inicio_e_prazo() {
+    let b = binding();
+    let op = create(
+        &b,
+        &TasksConfig::default(),
+        &com_datas(Some("2026-12-07"), Some("2026-12-11")),
+    )
+    .expect("creates");
+    assert_eq!(campos(&op).get("scheduled"), Some(&json!("2026-12-07")));
+    assert_eq!(campos(&op).get("due"), Some(&json!("2026-12-11")));
+}
+
+#[test]
+fn criar_sem_datas_nao_grava_campos_de_data() {
+    let b = binding();
+    let op = create(&b, &TasksConfig::default(), &nova("Sem datas")).expect("creates");
+    assert!(!campos(&op).contains_key("scheduled"));
+    assert!(!campos(&op).contains_key("due"));
+}
+
+#[test]
+fn criar_recusa_prazo_antes_do_inicio_e_data_invalida() {
+    let b = binding();
+    let err = create(
+        &b,
+        &TasksConfig::default(),
+        &com_datas(Some("2026-12-11"), Some("2026-12-07")),
+    )
+    .expect_err("due before start");
+    assert_eq!(err.code, "due_before_scheduled");
+    let err = create(
+        &b,
+        &TasksConfig::default(),
+        &com_datas(Some("amanha"), None),
+    )
+    .expect_err("invalid");
+    assert_eq!(err.code, "invalid_date");
+}
+
+#[test]
+fn promover_grava_datas_e_compara_com_as_da_nota() {
+    let b = binding();
+    let t = nota(json!({"scheduled": "2026-12-10"}));
+    let op = promote(
+        &b,
+        &TasksConfig::default(),
+        &t,
+        &com_datas(None, Some("2026-12-12")),
+        AGORA,
+    )
+    .expect("promotes");
+    assert_eq!(campos(&op).get("due"), Some(&json!("2026-12-12")));
+    assert!(!campos(&op).contains_key("scheduled"));
+    let err = promote(
+        &b,
+        &TasksConfig::default(),
+        &t,
+        &com_datas(None, Some("2026-12-08")),
+        AGORA,
+    )
+    .expect_err("existing start is later");
+    assert_eq!(err.code, "due_before_scheduled");
 }
