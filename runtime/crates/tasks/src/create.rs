@@ -11,8 +11,9 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::dates::date_fields;
 use crate::plan::{check_status, is_date, list_of, update};
-use crate::{Binding, TaskError, TaskView, TasksConfig, wikilink};
+use crate::{Binding, DateEdit, TaskError, TaskView, TasksConfig, wikilink};
 
 /// Tag that makes a note a task; the type's `where` rule matches on it.
 const TASK_TAG: &str = "task";
@@ -41,6 +42,9 @@ pub struct NewTask {
     pub brand: Option<String>,
     /// Project names or notes, stored as wikilinks.
     pub projects: Vec<String>,
+    /// Start (`scheduled`) and due (`due`) dates to write. A `Clear` writes nothing
+    /// on `create`.
+    pub dates: DateEdit,
 }
 
 /// The path a new task gets: the type's folder, its filename template with
@@ -71,6 +75,11 @@ pub fn create(b: &Binding, c: &TasksConfig, n: &NewTask) -> Result<Value, TaskEr
     );
     insert_list(&mut fields, "brand", brand_of(n));
     insert_list(&mut fields, b.field("projects"), links(&n.projects));
+    for (key, value) in date_fields(b, &Map::new(), &n.dates)? {
+        if !value.is_null() {
+            fields.insert(key, value);
+        }
+    }
 
     require(c, &fields, &Map::new())?;
     Ok(json!({
@@ -128,6 +137,7 @@ pub fn promote(
     );
     merge_into(&mut fields, note, "brand", &brand_of(n));
     merge_into(&mut fields, note, b.field("projects"), &links(&n.projects));
+    fields.extend(date_fields(b, &note.frontmatter, &n.dates)?);
 
     require(c, &fields, &note.frontmatter)?;
     Ok(update(note, fields))

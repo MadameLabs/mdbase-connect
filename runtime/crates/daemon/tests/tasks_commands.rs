@@ -1463,3 +1463,259 @@ fn gate_lista_com_fora_de_da_config() {
         "{ctx}"
     );
 }
+
+/// Whether the note's frontmatter has `key` set to `value`, quoted or not.
+fn has_field(text: &str, key: &str, value: &str) -> bool {
+    text.lines()
+        .any(|l| l == format!("{key}: {value}") || l == format!("{key}: \"{value}\""))
+}
+
+/// The frontmatter lines of a note, to compare what a write left alone.
+fn frontmatter_lines(f: &Fixture, rel: &str) -> Vec<String> {
+    f.read(rel)
+        .lines()
+        .skip(1)
+        .take_while(|l| *l != "---")
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn create_grava_inicio_e_prazo() {
+    let f = fixture("tdc", Some("{}"));
+    let (code, v) = f.json(&[
+        "tasks",
+        "create",
+        "Com datas",
+        "--inicio",
+        "2026-12-07",
+        "--prazo",
+        "2026-12-11",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let text = f.read(v["result"]["path"].as_str().unwrap());
+    assert!(has_field(&text, "scheduled", "2026-12-07"), "{text}");
+    assert!(has_field(&text, "due", "2026-12-11"), "{text}");
+}
+
+#[test]
+fn create_aceita_hora_sem_fuso() {
+    let f = fixture("tdh", Some("{}"));
+    let (code, v) = f.json(&[
+        "tasks",
+        "create",
+        "Com hora",
+        "--inicio",
+        "2026-12-07T09:30",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let text = f.read(v["result"]["path"].as_str().unwrap());
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("scheduled:"))
+        .expect("scheduled");
+    assert!(line.contains("2026-12-07T09:30:00"), "{line}");
+    // The local time gets the clock's offset: `Z` or `+HH:MM` / `-HH:MM`.
+    let value = line.trim_start_matches("scheduled: ").trim_matches('"');
+    let offset = &value["2026-12-07T09:30:00".len()..];
+    assert!(
+        offset == "Z" || (offset.len() == 6 && offset.as_bytes()[3] == b':'),
+        "{line}"
+    );
+}
+
+#[test]
+fn create_recusa_data_ruim_sem_criar_a_nota() {
+    let f = fixture("tdr", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Ruim", "--inicio", "07/12/2026"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "invalid_date", "{v}");
+    let (code, v) = f.json(&[
+        "tasks",
+        "create",
+        "Ruim",
+        "--inicio",
+        "2026-12-11",
+        "--prazo",
+        "2026-12-07",
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "due_before_scheduled", "{v}");
+    let (_, v) = f.json(&["tasks", "list"]);
+    assert_eq!(v["result"].as_array().unwrap().len(), 0, "{v}");
+}
+
+#[test]
+fn promote_grava_inicio_e_prazo() {
+    let f = fixture("tdp", Some("{}"));
+    std::fs::write(
+        f.root.join("06-tarefas/Tasks/Ideia.md"),
+        "---\ntitle: \"Ideia\"\ndateCreated: \"2026-11-01T09:00:00.000-03:00\"\n---\nCorpo.\n",
+    )
+    .unwrap();
+    let (code, v) = f.json(&[
+        "tasks",
+        "promote",
+        "06-tarefas/Tasks/Ideia.md",
+        "--inicio",
+        "2026-12-07",
+        "--prazo",
+        "2026-12-11",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let text = f.read("06-tarefas/Tasks/Ideia.md");
+    assert!(has_field(&text, "scheduled", "2026-12-07"), "{text}");
+    assert!(has_field(&text, "due", "2026-12-11"), "{text}");
+    assert!(text.contains("Corpo."), "{text}");
+}
+
+#[test]
+fn set_dates_muda_e_limpa_sem_tocar_nos_outros_campos() {
+    let f = fixture("tds", Some("{}"));
+    let path = "06-tarefas/Tasks/d.md";
+    task_file(&f.root, path, "Datas", "to-do");
+
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-dates",
+        path,
+        "--inicio",
+        "2026-12-07",
+        "--prazo",
+        "2026-12-11",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let text = f.read(path);
+    assert!(has_field(&text, "scheduled", "2026-12-07"), "{text}");
+    assert!(has_field(&text, "due", "2026-12-11"), "{text}");
+    assert!(
+        text.contains("title: \"Datas\"") || text.contains("title: Datas"),
+        "{text}"
+    );
+    assert!(text.contains("status: to-do"), "{text}");
+
+    // Only the due date changes; the start stays.
+    let (code, v) = f.json(&["tasks", "set-dates", path, "--prazo", "2026-12-15"]);
+    assert_eq!(code, 0, "{v}");
+    let text = f.read(path);
+    assert!(has_field(&text, "scheduled", "2026-12-07"), "{text}");
+    assert!(has_field(&text, "due", "2026-12-15"), "{text}");
+
+    // Clearing the start removes only that field.
+    let before = frontmatter_lines(&f, path);
+    let (code, v) = f.json(&["tasks", "set-dates", path, "--limpar-inicio"]);
+    assert_eq!(code, 0, "{v}");
+    let after = frontmatter_lines(&f, path);
+    assert!(
+        !after.iter().any(|l| l.starts_with("scheduled")),
+        "{after:?}"
+    );
+    let expected: Vec<&String> = before
+        .iter()
+        .filter(|l| !l.starts_with("scheduled") && !l.starts_with("dateModified"))
+        .collect();
+    let got: Vec<&String> = after
+        .iter()
+        .filter(|l| !l.starts_with("dateModified"))
+        .collect();
+    assert_eq!(got, expected);
+
+    let (code, v) = f.json(&["tasks", "set-dates", path, "--limpar-prazo"]);
+    assert_eq!(code, 0, "{v}");
+    let text = f.read(path);
+    assert!(!text.contains("due:"), "{text}");
+}
+
+#[test]
+fn set_dates_recusa_sem_data_e_data_ruim() {
+    let f = fixture("tde", Some("{}"));
+    let path = "06-tarefas/Tasks/e.md";
+    task_file(&f.root, path, "Erros", "to-do");
+    let before = f.read(path);
+
+    let (code, v) = f.json(&["tasks", "set-dates", path]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "no_dates", "{v}");
+
+    let (code, v) = f.json(&["tasks", "set-dates", path, "--inicio", "2026-02-30"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "invalid_date", "{v}");
+
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-dates",
+        path,
+        "--inicio",
+        "2026-12-11",
+        "--prazo",
+        "2026-12-07",
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "due_before_scheduled", "{v}");
+
+    // Giving a date and clearing the same field at once is refused by the parser.
+    let out = f.run(&[
+        "tasks",
+        "set-dates",
+        path,
+        "--inicio",
+        "2026-12-07",
+        "--limpar-inicio",
+    ]);
+    assert!(!out.status.success());
+    assert_eq!(f.read(path), before, "the note must stay as it was");
+}
+
+#[test]
+fn set_dates_compara_com_a_data_que_a_tarefa_ja_tem() {
+    let f = fixture("tdx", Some("{}"));
+    let path = "06-tarefas/Tasks/x.md";
+    task_file(&f.root, path, "Existente", "to-do");
+    let (code, v) = f.json(&["tasks", "set-dates", path, "--inicio", "2026-12-10"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = f.json(&["tasks", "set-dates", path, "--prazo", "2026-12-08"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "due_before_scheduled", "{v}");
+}
+
+#[test]
+fn set_dates_com_revisao_velha_da_revision_conflict() {
+    let f = fixture("tdv", Some("{}"));
+    let path = "06-tarefas/Tasks/v.md";
+    task_file(&f.root, path, "Revisao", "backlog");
+    let stale = f.revision(path);
+    let out = f.run(&["update", path, "--fields", "{\"status\":\"to-do\"}"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let before = f.read(path);
+
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-dates",
+        path,
+        "--inicio",
+        "2026-12-07",
+        "--if-revision",
+        &stale,
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "revision_conflict", "{v}");
+    assert_eq!(f.read(path), before, "the note must stay as it was");
+
+    // With the current revision it writes.
+    let fresh = f.revision(path);
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-dates",
+        path,
+        "--inicio",
+        "2026-12-07",
+        "--if-revision",
+        &fresh,
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert!(has_field(&f.read(path), "scheduled", "2026-12-07"));
+}

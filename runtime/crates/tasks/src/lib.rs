@@ -12,6 +12,7 @@ mod binding;
 mod config;
 pub mod conformance;
 mod create;
+mod dates;
 mod plan;
 mod projects;
 pub mod temporal;
@@ -20,6 +21,7 @@ mod timer;
 pub use binding::{Binding, ROLES};
 pub use config::TasksConfig;
 pub use create::{NewTask, create, path_for, promote, resolve_person};
+pub use dates::{DateChange, DateEdit, date_fields, localize, set_dates};
 pub use plan::{
     TaskView, archive, block, delete_check, is_open, link_projects, plan_fields, set_status, skip,
     unblock, unskip, wikilink,
