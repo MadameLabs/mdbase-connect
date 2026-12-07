@@ -32,8 +32,8 @@ pub use projects::{
     project_priority, project_rename_status, project_review, project_status, projects_summary,
 };
 pub use timer::{
-    OpenEntry, PERSON_PREFIX, StopPlan, open_entries, parse_instant, person_matches, retime, start,
-    stop, stop_plan,
+    OpenEntry, PERSON_PREFIX, StopPlan, open_entries, parse_instant, person_matches, retime,
+    set_status_plan, start, stop, stop_plan,
 };
 
 /// An error with a stable machine code and a human message.
