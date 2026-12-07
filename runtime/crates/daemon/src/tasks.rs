@@ -198,6 +198,15 @@ pub(crate) enum TasksCmd {
         #[command(flatten)]
         write: TaskWrite,
     },
+    /// Undo an archive: remove the type's archive tag.
+    Unarchive {
+        #[command(flatten)]
+        target: Target,
+        /// Task path.
+        path: String,
+        #[command(flatten)]
+        write: TaskWrite,
+    },
     /// Skip a recurrence on a date.
     Skip {
         #[command(flatten)]
@@ -766,6 +775,16 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             let mut s = Session::open(&target, profile, false).await?;
             let view = s.view(&path).await?;
             let op = mdbn_tasks::archive(&s.binding, &view)?;
+            s.write(&path, vec![op], write.if_revision.as_deref()).await
+        }
+        TasksCmd::Unarchive {
+            target,
+            path,
+            write,
+        } => {
+            let mut s = Session::open(&target, profile, false).await?;
+            let view = s.view(&path).await?;
+            let op = mdbn_tasks::unarchive(&s.binding, &view)?;
             s.write(&path, vec![op], write.if_revision.as_deref()).await
         }
         TasksCmd::Skip {

@@ -220,6 +220,24 @@ pub fn archive(b: &Binding, t: &TaskView) -> Result<Value, TaskError> {
     Ok(update(t, fields))
 }
 
+/// Plans unarchiving: removes the type's archive tag, keeping the other tags. A task
+/// without the tag keeps its tags as they are.
+pub fn unarchive(b: &Binding, t: &TaskView) -> Result<Value, TaskError> {
+    if b.archived_tag.is_empty() {
+        return Err(TaskError::new(
+            "type_without_archive",
+            "the task type declares no archive tag",
+        ));
+    }
+    let tags: Vec<Value> = list_of(t, b.field("tags"))
+        .into_iter()
+        .filter(|v| v.as_str() != Some(b.archived_tag.as_str()))
+        .collect();
+    let mut fields = Map::new();
+    fields.insert(b.field("tags").to_string(), Value::Array(tags));
+    Ok(update(t, fields))
+}
+
 /// Plans skipping one occurrence of a recurring task. Skipping a date already
 /// skipped changes nothing.
 pub fn skip(b: &Binding, t: &TaskView, date: &str) -> Result<Value, TaskError> {

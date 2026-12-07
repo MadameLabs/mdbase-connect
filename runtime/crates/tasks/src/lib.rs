@@ -24,7 +24,7 @@ pub use create::{NewTask, create, path_for, promote, resolve_person};
 pub use dates::{DateChange, DateEdit, date_fields, localize, set_dates};
 pub use plan::{
     TaskView, archive, block, delete_check, is_open, link_projects, plan_fields, set_status, skip,
-    unblock, unskip, wikilink,
+    unarchive, unblock, unskip, wikilink,
 };
 pub use projects::{
     Orphan, ProjectItem, ProjectsSummary, ReviewItem, filter_queue_by_owner, is_project_path,

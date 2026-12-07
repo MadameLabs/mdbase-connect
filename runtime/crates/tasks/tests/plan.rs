@@ -2,7 +2,7 @@
 //! blockers, archive and skipped occurrences.
 
 use mdbn_tasks::{
-    Binding, TaskView, archive, block, is_open, link_projects, set_status, skip, unblock, unskip,
+    Binding, TaskView, archive, block, is_open, link_projects, set_status, skip, unarchive, unblock, unskip,
     wikilink,
 };
 use serde_json::{Map, Value, json};
@@ -340,4 +340,29 @@ fn data_explicita_substitui_ao_fechar_de_novo() {
     );
     let op = set_status(&b, &t, "concluido", Some("2026-11-12"), HOJE).expect("re-closes");
     assert_eq!(campos(&op).get("completedDate"), Some(&json!("2026-11-12")));
+}
+
+#[test]
+fn desarquivar_tira_so_a_tag_de_arquivo() {
+    let b = binding();
+    let t = tarefa("06-tarefas/A.md", json!({"tags": ["task", "archived", "projeto-x"]}));
+    let op = unarchive(&b, &t).expect("unarchives");
+    assert_eq!(campos(&op).get("tags"), Some(&json!(["task", "projeto-x"])));
+}
+
+#[test]
+fn desarquivar_o_que_nao_esta_arquivado_mantem_as_tags() {
+    let b = binding();
+    let t = tarefa("06-tarefas/A.md", json!({"tags": "task"}));
+    let op = unarchive(&b, &t).expect("no error");
+    assert_eq!(campos(&op).get("tags"), Some(&json!(["task"])));
+}
+
+#[test]
+fn desarquivar_sem_tag_de_arquivo_no_tipo_recusa() {
+    let mut b = binding();
+    b.archived_tag = String::new();
+    let t = tarefa("06-tarefas/A.md", json!({"tags": ["task", "archived"]}));
+    let err = unarchive(&b, &t).expect_err("no archive tag");
+    assert_eq!(err.code, "type_without_archive");
 }

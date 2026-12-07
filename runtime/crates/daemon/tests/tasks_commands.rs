@@ -286,6 +286,23 @@ fn set_status_fechando_para_o_cronometro() {
 }
 
 #[test]
+fn unarchive_desfaz_o_archive() {
+    let f = fixture("tua", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Arquivar e voltar", "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let before = v["result"]["frontmatter"]["tags"].clone();
+
+    let (code, v) = f.json(&["tasks", "archive", &path]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = f.json(&["tasks", "unarchive", &path]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    assert_eq!(v["result"]["frontmatter"]["tags"], before, "{v}");
+}
+
+#[test]
 fn create_titulo_repetido_da_task_exists() {
     let f = fixture("tcr", Some("{}"));
     let (code, v) = f.json(&["tasks", "create", "Repetida"]);
