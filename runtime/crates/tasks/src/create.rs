@@ -235,7 +235,8 @@ fn title_of(n: &NewTask) -> Result<String, TaskError> {
     Ok(title.to_string())
 }
 
-fn initial_status(b: &Binding, c: &TasksConfig) -> Result<String, TaskError> {
+/// The status a new task gets: the collection's `initial_status`, else the type's default.
+pub fn initial_status(b: &Binding, c: &TasksConfig) -> Result<String, TaskError> {
     let status = c
         .initial_status
         .clone()

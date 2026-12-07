@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::plan::{list_of, update};
 use crate::temporal::{calendar_date, civil_from_days, days_from_civil, operation_target, ymd};
+use crate::timer::{StopPlan, stop_plan};
 use crate::{Binding, TaskError, TaskView};
 
 /// How far ahead the next occurrence is searched, in days.
@@ -409,4 +410,45 @@ fn day_number(day: &str) -> Result<i64, TaskError> {
 fn day_string(days: i64) -> String {
     let (y, m, d) = civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// A planned stop on a recurring task that closes the day instead of the series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecurringStop {
+    /// The write (one update: entries, status, instances, `scheduled`) and the
+    /// entries it closed.
+    pub stop: StopPlan,
+    /// The day completed and the next occurrence; its `op` is already merged into
+    /// `stop.ops`.
+    pub instance: InstancePlan,
+}
+
+/// Plans `stop` with a closed status on a recurring task (spec §5.7): the person's
+/// timer stops, the day is completed as [`complete_instance`] does, and the task goes
+/// back to `reopen`, an open status (the caller's initial status), in one update.
+pub fn stop_recurring_plan(
+    b: &Binding,
+    t: &TaskView,
+    person: &str,
+    reopen: &str,
+    now: &str,
+    today: &str,
+) -> Result<RecurringStop, TaskError> {
+    if b.is_closed(reopen) {
+        return Err(TaskError::new(
+            "missing_or_invalid_status",
+            format!("a recurring task goes back to an open status, not {reopen:?}"),
+        ));
+    }
+    let mut stop = stop_plan(b, t, person, reopen, now, today)?;
+    let instance = complete_instance(b, t, None, today)?;
+    if let (Some(into), Some(from)) = (
+        stop.ops[0].get_mut("fields").and_then(Value::as_object_mut),
+        instance.op.get("fields").and_then(Value::as_object),
+    ) {
+        for (key, value) in from {
+            into.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(RecurringStop { stop, instance })
 }

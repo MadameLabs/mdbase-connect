@@ -251,3 +251,63 @@ fn desfazer_tira_o_dia_e_volta_o_scheduled() {
         "uncomplete does not skip (spec §4.8)"
     );
 }
+
+// The end of a session on a recurring task: closing it completes the day, not the
+// series (spec §5.7), and the task goes back to an open status.
+
+#[test]
+fn stop_fechando_recorrente_conclui_o_dia_e_reabre() {
+    let b = binding();
+    let t = tarefa(json!({
+        "status": "em-andamento",
+        "scheduled": "2026-12-08",
+        "recurrence": "DTSTART:20261201;FREQ=WEEKLY;BYDAY=TU",
+        "timeEntries": [{"startTime": "2026-12-08T10:00:00.000-03:00", "description": "pessoa: [[Arthur Cardoso]]"}]
+    }));
+    let r = mdbn_tasks::stop_recurring_plan(
+        &b,
+        &t,
+        "[[Arthur Cardoso]]",
+        "backlog",
+        "2026-12-08T11:00:00.000-03:00",
+        HOJE,
+    )
+    .expect("stops");
+    assert_eq!(
+        r.stop.closed,
+        vec!["2026-12-08T10:00:00.000-03:00".to_string()]
+    );
+    assert_eq!(r.instance.date, "2026-12-08");
+    assert_eq!(r.instance.next.as_deref(), Some("2026-12-15"));
+    assert_eq!(r.stop.ops.len(), 1, "one write");
+    let f = campos(&r.stop.ops[0]);
+    assert_eq!(f.get("status"), Some(&json!("backlog")));
+    assert!(
+        !f.contains_key("completedDate"),
+        "an open status records no completion date"
+    );
+    assert_eq!(f.get("complete_instances"), Some(&json!(["2026-12-08"])));
+    assert_eq!(f.get("scheduled"), Some(&json!("2026-12-15")));
+    assert_eq!(
+        f.get("timeEntries"),
+        Some(
+            &json!([{"startTime": "2026-12-08T10:00:00.000-03:00", "description": "pessoa: [[Arthur Cardoso]]", "endTime": "2026-12-08T11:00:00.000-03:00"}])
+        )
+    );
+}
+
+#[test]
+fn stop_recorrente_recusa_status_de_volta_fechado() {
+    let b = binding();
+    let t = tarefa(json!({"scheduled": "2026-12-08", "recurrence": "DTSTART:20261201;FREQ=DAILY"}));
+    let err = mdbn_tasks::stop_recurring_plan(
+        &b,
+        &t,
+        "[[Arthur Cardoso]]",
+        "concluido",
+        "2026-12-08T11:00:00.000-03:00",
+        HOJE,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "missing_or_invalid_status");
+}

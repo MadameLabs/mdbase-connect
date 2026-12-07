@@ -627,6 +627,76 @@ fn recorrente_conclui_o_dia_e_set_status_nao_fecha() {
 }
 
 #[test]
+fn stop_concluido_em_recorrente_conclui_so_o_dia() {
+    let f = fixture("tsr", Some("{}"));
+    let (code, v) = f.json(&[
+        "tasks",
+        "create",
+        "Revisao semanal",
+        "--responsavel",
+        "Arthur",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let inicial = v["result"]["frontmatter"]["status"].clone();
+    let out = f.run(&[
+        "update",
+        &path,
+        "--fields",
+        r#"{"scheduled":"2026-12-08","recurrence":"DTSTART:20261201;FREQ=WEEKLY;BYDAY=TU"}"#,
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (code, v) = f.json(&["tasks", "start", &path, "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+
+    let (code, v) = f.json(&[
+        "tasks",
+        "stop",
+        &path,
+        "--responsavel",
+        "Arthur",
+        "--status",
+        "concluido",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["date"], "2026-12-08", "{v}");
+    assert_eq!(v["result"]["next"], "2026-12-15", "{v}");
+    assert_eq!(v["result"]["closed"].as_array().unwrap().len(), 1, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let fm = &v["result"]["frontmatter"];
+    assert_eq!(fm["status"], inicial, "back to the initial status: {v}");
+    assert_eq!(
+        fm["complete_instances"],
+        serde_json::json!(["2026-12-08"]),
+        "{v}"
+    );
+    assert_eq!(fm["scheduled"], "2026-12-15", "{v}");
+    assert!(fm["timeEntries"][0]["endTime"].is_string(), "{v}");
+
+    // On purpose, the series ends.
+    let (code, v) = f.json(&["tasks", "start", &path, "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = f.json(&[
+        "tasks",
+        "stop",
+        &path,
+        "--responsavel",
+        "Arthur",
+        "--status",
+        "concluido",
+        "--encerrar-recorrencia",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    assert_eq!(v["result"]["frontmatter"]["status"], "concluido", "{v}");
+}
+
+#[test]
 fn responsavel_grupo_recusa_o_cronometro() {
     let f = fixture(
         "tgr",

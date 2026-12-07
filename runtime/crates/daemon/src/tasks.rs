@@ -295,9 +295,13 @@ pub(crate) enum TasksCmd {
         /// The person whose timer stops (one person, not a group).
         #[arg(long, value_name = "P")]
         responsavel: String,
-        /// The status the task ends in.
+        /// The status the task ends in. On a recurring task a closed status completes
+        /// the day and the task goes back to its initial status.
         #[arg(long, value_name = "S")]
         status: String,
+        /// Close a recurring task for good instead of completing the day.
+        #[arg(long)]
+        encerrar_recorrencia: bool,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -961,18 +965,53 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             path,
             responsavel,
             status,
+            encerrar_recorrencia,
             write,
         } => {
             let mut s = Session::open(&target, profile, true).await?;
             let person = s.timer_person(&responsavel).await?;
             let view = s.view(&path).await?;
-            let plan =
-                mdbn_tasks::stop_plan(&s.binding, &view, &person, &status, s.now()?, s.today()?)?;
+            // Spec §5.7: on a recurring task a closed status completes the day.
+            let recurring = view
+                .frontmatter
+                .get(s.binding.field("recurrence"))
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.trim().is_empty());
+            let (plan, instance) =
+                if recurring && s.binding.is_closed(&status) && !encerrar_recorrencia {
+                    let reopen = mdbn_tasks::initial_status(&s.binding, &s.config())?;
+                    let r = mdbn_tasks::stop_recurring_plan(
+                        &s.binding,
+                        &view,
+                        &person,
+                        &reopen,
+                        s.now()?,
+                        s.today()?,
+                    )?;
+                    (r.stop, Some(r.instance))
+                } else {
+                    let plan = mdbn_tasks::stop_plan(
+                        &s.binding,
+                        &view,
+                        &person,
+                        &status,
+                        s.now()?,
+                        s.today()?,
+                    )?;
+                    (plan, None)
+                };
             let no_open = plan.closed.is_empty();
             let mut result = s
                 .write(&path, plan.ops, write.if_revision.as_deref())
                 .await?;
             result["closed"] = json!(plan.closed);
+            if let Some(instance) = instance {
+                result["date"] = json!(instance.date);
+                result["next"] = json!(instance.next);
+                if let Some(w) = instance.warning {
+                    result["warning"] = json!(w);
+                }
+            }
             if no_open && result.get("warning").is_none() {
                 result["warning"] = json!("no_open_entry");
             }
