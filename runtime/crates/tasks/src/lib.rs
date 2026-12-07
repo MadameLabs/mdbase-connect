@@ -13,6 +13,7 @@ mod config;
 pub mod conformance;
 mod create;
 mod dates;
+mod filter;
 mod plan;
 mod projects;
 pub mod temporal;
@@ -24,13 +25,14 @@ pub use create::{NewTask, create, path_for, promote, resolve_person};
 pub use dates::{DateChange, DateEdit, date_fields, localize, set_dates};
 pub use plan::{
     TaskView, archive, block, delete_check, is_open, link_projects, plan_fields, set_status, skip,
-    unblock, unskip, wikilink,
+    unarchive, unblock, unskip, wikilink,
 };
 pub use projects::{
     Orphan, ProjectItem, ProjectsSummary, ReviewItem, filter_queue_by_owner, is_project_path,
     is_valid_date, list_projects, path_matches, project_assign, project_milestone, project_name,
     project_priority, project_rename_status, project_review, project_status, projects_summary,
 };
+pub use filter::{ListFilter, list_day, matches_filter};
 pub use timer::{
     OpenEntry, PERSON_PREFIX, StopPlan, open_entries, parse_instant, person_matches, retime,
     set_status_plan, start, stop, stop_plan,

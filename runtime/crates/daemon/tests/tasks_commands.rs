@@ -286,6 +286,70 @@ fn set_status_fechando_para_o_cronometro() {
 }
 
 #[test]
+fn unarchive_desfaz_o_archive() {
+    let f = fixture("tua", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Arquivar e voltar", "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let before = v["result"]["frontmatter"]["tags"].clone();
+
+    let (code, v) = f.json(&["tasks", "archive", &path]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = f.json(&["tasks", "unarchive", &path]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    assert_eq!(v["result"]["frontmatter"]["tags"], before, "{v}");
+}
+
+#[test]
+fn list_filtra_por_prioridade_tag_prazo_e_limite() {
+    let f = fixture("tlf", Some("{}"));
+    let mut paths = Vec::new();
+    for (title, fields) in [
+        ("Atrasada alta", r#"{"priority":"alta","due":"2000-01-03","tags":["task","ops"]}"#),
+        ("Futura alta", r#"{"priority":"alta","due":"2999-01-01T09:00:00Z"}"#),
+        ("Sem prazo", r#"{"priority":"baixa"}"#),
+    ] {
+        let (code, v) = f.json(&["tasks", "create", title, "--responsavel", "Arthur"]);
+        assert_eq!(code, 0, "{v}");
+        let path = v["result"]["path"].as_str().unwrap().to_string();
+        let out = f.run(&["update", &path, "--fields", fields]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        paths.push(path);
+    }
+    let listed = |args: &[&str]| -> Vec<String> {
+        let mut all = vec!["tasks", "list"];
+        all.extend_from_slice(args);
+        let (code, v) = f.json(&all);
+        assert_eq!(code, 0, "{v}");
+        let mut out: Vec<String> = v["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["path"].as_str().unwrap().to_string())
+            .collect();
+        out.sort();
+        out
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+
+    assert_eq!(listed(&["--prioridade", "alta"]), sorted(vec![paths[0].clone(), paths[1].clone()]));
+    assert_eq!(listed(&["--tag", "#ops"]), vec![paths[0].clone()]);
+    assert_eq!(listed(&["--atrasadas"]), vec![paths[0].clone()]);
+    assert_eq!(listed(&["--vence", "2999-01-01"]), vec![paths[1].clone()]);
+    assert_eq!(listed(&["--prioridade", "alta", "--atrasadas"]), vec![paths[0].clone()]);
+    assert_eq!(listed(&["--limite", "2"]).len(), 2);
+
+    let (code, v) = f.json(&["tasks", "list", "--vence", "sexta"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "invalid_date", "{v}");
+}
+
+#[test]
 fn create_titulo_repetido_da_task_exists() {
     let f = fixture("tcr", Some("{}"));
     let (code, v) = f.json(&["tasks", "create", "Repetida"]);

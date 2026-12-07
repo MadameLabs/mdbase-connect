@@ -63,6 +63,21 @@ pub(crate) enum TasksCmd {
         /// Leave out the tasks under this folder (repeatable; collection-relative).
         #[arg(long = "fora-de", value_name = "PASTA")]
         fora_de: Vec<String>,
+        /// Only the tasks with this priority, as stored.
+        #[arg(long, value_name = "P")]
+        prioridade: Option<String>,
+        /// Only the tasks with this tag (repeatable: every one must be there).
+        #[arg(long = "tag", value_name = "T")]
+        tags: Vec<String>,
+        /// Only the tasks due on this day: a date (YYYY-MM-DD), hoje or amanha.
+        #[arg(long, value_name = "DIA")]
+        vence: Option<String>,
+        /// Only the tasks due before today.
+        #[arg(long)]
+        atrasadas: bool,
+        /// At most this many tasks.
+        #[arg(long, value_name = "N")]
+        limite: Option<usize>,
     },
     /// A task's frontmatter and revision.
     Show {
@@ -191,6 +206,15 @@ pub(crate) enum TasksCmd {
     },
     /// Archive a task.
     Archive {
+        #[command(flatten)]
+        target: Target,
+        /// Task path.
+        path: String,
+        #[command(flatten)]
+        write: TaskWrite,
+    },
+    /// Undo an archive: remove the type's archive tag.
+    Unarchive {
         #[command(flatten)]
         target: Target,
         /// Task path.
@@ -575,8 +599,29 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             responsavel,
             status,
             fora_de,
+            prioridade,
+            tags,
+            vence,
+            atrasadas,
+            limite,
         } => {
-            let mut s = Session::open(&target, profile, false).await?;
+            // The clock is read only for the date filters.
+            let dated = vence.is_some() || atrasadas;
+            let mut s = Session::open(&target, profile, dated).await?;
+            let filter = mdbn_tasks::ListFilter {
+                priority: prioridade,
+                tags,
+                due_on: match &vence {
+                    Some(word) => Some(mdbn_tasks::list_day(word, s.today()?)?),
+                    None => None,
+                },
+                overdue: atrasadas,
+            };
+            let today = if dated {
+                s.today()?.to_string()
+            } else {
+                String::new()
+            };
             let excluded: Vec<String> = fora_de
                 .iter()
                 .map(|d| format!("{}/", d.trim_end_matches('/')))
@@ -606,7 +651,11 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
                     None => true,
                 };
                 let outside = !excluded.iter().any(|d| view.path.starts_with(d.as_str()));
-                if keep && mine && outside {
+                let wanted = mdbn_tasks::matches_filter(&s.binding, &effective, &filter, &today);
+                if keep && mine && outside && wanted {
+                    if limite.is_some_and(|n| out.len() >= n) {
+                        break;
+                    }
                     out.push(json!({
                         "path": view.path,
                         "status": text_of(&effective, s.binding.field("status")),
@@ -766,6 +815,16 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             let mut s = Session::open(&target, profile, false).await?;
             let view = s.view(&path).await?;
             let op = mdbn_tasks::archive(&s.binding, &view)?;
+            s.write(&path, vec![op], write.if_revision.as_deref()).await
+        }
+        TasksCmd::Unarchive {
+            target,
+            path,
+            write,
+        } => {
+            let mut s = Session::open(&target, profile, false).await?;
+            let view = s.view(&path).await?;
+            let op = mdbn_tasks::unarchive(&s.binding, &view)?;
             s.write(&path, vec![op], write.if_revision.as_deref()).await
         }
         TasksCmd::Skip {
