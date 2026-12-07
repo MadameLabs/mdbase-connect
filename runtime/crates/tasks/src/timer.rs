@@ -320,12 +320,12 @@ pub fn retime(
     Ok(update(t, fields))
 }
 
-fn entries_of(b: &Binding, t: &TaskView) -> Vec<Value> {
+pub(crate) fn entries_of(b: &Binding, t: &TaskView) -> Vec<Value> {
     list_of(t, b.field("timeEntries"))
 }
 
 /// An entry is open when it has no end: no `endTime`, a null one, or an empty one.
-fn is_open(entry: &Value) -> bool {
+pub(crate) fn is_open(entry: &Value) -> bool {
     match entry.as_object() {
         Some(o) => match o.get("endTime") {
             None | Some(Value::Null) => true,
@@ -337,11 +337,11 @@ fn is_open(entry: &Value) -> bool {
 }
 
 /// The person of an entry, read from its `description`; `None` when it has no owner.
-fn owner(entry: &Value) -> Option<&str> {
+pub(crate) fn owner(entry: &Value) -> Option<&str> {
     text(entry, "description").and_then(|d| d.strip_prefix(PERSON_PREFIX))
 }
 
-fn text<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
     entry.get(key).and_then(Value::as_str)
 }
 

@@ -9,7 +9,7 @@
 //! Output: under `--json`, `{"ok":true,"result":...}` on success and
 //! `{"ok":false,"error":CODE,"message":...}` on failure, exit 1.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -144,6 +144,10 @@ pub(crate) enum TasksCmd {
         /// The day it was completed (closed statuses only; default: today).
         #[arg(long, value_name = "D")]
         completed_date: Option<String>,
+        /// Close a recurring task for good. Without it a closed status is refused on a
+        /// recurring task: complete one day with `complete-instance`.
+        #[arg(long)]
+        encerrar_recorrencia: bool,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -222,6 +226,30 @@ pub(crate) enum TasksCmd {
         #[command(flatten)]
         write: TaskWrite,
     },
+    /// Complete one day of a recurring task and move `scheduled` to the next one.
+    CompleteInstance {
+        #[command(flatten)]
+        target: Target,
+        /// Task path.
+        path: String,
+        /// The day (YYYY-MM-DD; default: scheduled, then due, then today).
+        #[arg(long, value_name = "D")]
+        date: Option<String>,
+        #[command(flatten)]
+        write: TaskWrite,
+    },
+    /// Undo the completion of one day of a recurring task.
+    UncompleteInstance {
+        #[command(flatten)]
+        target: Target,
+        /// Task path.
+        path: String,
+        /// The day (YYYY-MM-DD; default: scheduled, then due, then today).
+        #[arg(long, value_name = "D")]
+        date: Option<String>,
+        #[command(flatten)]
+        write: TaskWrite,
+    },
     /// Skip a recurrence on a date.
     Skip {
         #[command(flatten)]
@@ -267,9 +295,13 @@ pub(crate) enum TasksCmd {
         /// The person whose timer stops (one person, not a group).
         #[arg(long, value_name = "P")]
         responsavel: String,
-        /// The status the task ends in.
+        /// The status the task ends in. On a recurring task a closed status completes
+        /// the day and the task goes back to its initial status.
         #[arg(long, value_name = "S")]
         status: String,
+        /// Close a recurring task for good instead of completing the day.
+        #[arg(long)]
+        encerrar_recorrencia: bool,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -431,6 +463,26 @@ pub(crate) enum TimerCmd {
         reason: String,
         #[command(flatten)]
         write: TaskWrite,
+    },
+    /// Tracked time in a period, by task, project or brand (spec §5.19.6).
+    Relatorio {
+        #[command(flatten)]
+        target: Target,
+        /// hoje (default), semana (from Monday) or mes (from the first), until now.
+        #[arg(long, value_name = "PERIODO")]
+        periodo: Option<String>,
+        /// First day (YYYY-MM-DD), in place of --periodo.
+        #[arg(long, value_name = "DIA")]
+        de: Option<String>,
+        /// Last day, included (YYYY-MM-DD; default: today).
+        #[arg(long, value_name = "DIA")]
+        ate: Option<String>,
+        /// Only the entries of this person.
+        #[arg(long, value_name = "P")]
+        responsavel: Option<String>,
+        /// Group by tarefa (default), projeto or marca.
+        #[arg(long, value_name = "G", default_value = "tarefa")]
+        por: String,
     },
     /// The entries still running, on every task, or only those of one person.
     Status {
@@ -732,10 +784,25 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             path,
             status,
             completed_date,
+            encerrar_recorrencia,
             write,
         } => {
             let mut s = Session::open(&target, profile, true).await?;
             let view = s.view(&path).await?;
+            // Spec §5.7: a recurring completion is not a base status rewrite.
+            let recurring = view
+                .frontmatter
+                .get(s.binding.field("recurrence"))
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.trim().is_empty());
+            if recurring && s.binding.is_closed(&status) && !encerrar_recorrencia {
+                return Err(Failure::new(
+                    "recurring_task",
+                    format!(
+                        "{path} repeats: complete one day with `mdbase tasks complete-instance`, or pass --encerrar-recorrencia to close it for good"
+                    ),
+                ));
+            }
             // A closed status also stops the timers still running (spec §5.19.5).
             let plan = mdbn_tasks::set_status_plan(
                 &s.binding,
@@ -827,6 +894,38 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             let op = mdbn_tasks::unarchive(&s.binding, &view)?;
             s.write(&path, vec![op], write.if_revision.as_deref()).await
         }
+        TasksCmd::CompleteInstance {
+            target,
+            path,
+            date,
+            write,
+        } => {
+            let mut s = Session::open(&target, profile, true).await?;
+            let view = s.view(&path).await?;
+            let plan =
+                mdbn_tasks::complete_instance(&s.binding, &view, date.as_deref(), s.today()?)?;
+            let mut result = s
+                .write(&path, vec![plan.op], write.if_revision.as_deref())
+                .await?;
+            result["date"] = json!(plan.date);
+            result["next"] = json!(plan.next);
+            if let Some(w) = plan.warning {
+                result["warning"] = json!(w);
+            }
+            Ok(result)
+        }
+        TasksCmd::UncompleteInstance {
+            target,
+            path,
+            date,
+            write,
+        } => {
+            let mut s = Session::open(&target, profile, true).await?;
+            let view = s.view(&path).await?;
+            let op =
+                mdbn_tasks::uncomplete_instance(&s.binding, &view, date.as_deref(), s.today()?)?;
+            s.write(&path, vec![op], write.if_revision.as_deref()).await
+        }
         TasksCmd::Skip {
             target,
             path,
@@ -866,18 +965,53 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             path,
             responsavel,
             status,
+            encerrar_recorrencia,
             write,
         } => {
             let mut s = Session::open(&target, profile, true).await?;
             let person = s.timer_person(&responsavel).await?;
             let view = s.view(&path).await?;
-            let plan =
-                mdbn_tasks::stop_plan(&s.binding, &view, &person, &status, s.now()?, s.today()?)?;
+            // Spec §5.7: on a recurring task a closed status completes the day.
+            let recurring = view
+                .frontmatter
+                .get(s.binding.field("recurrence"))
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.trim().is_empty());
+            let (plan, instance) =
+                if recurring && s.binding.is_closed(&status) && !encerrar_recorrencia {
+                    let reopen = mdbn_tasks::initial_status(&s.binding, &s.config())?;
+                    let r = mdbn_tasks::stop_recurring_plan(
+                        &s.binding,
+                        &view,
+                        &person,
+                        &reopen,
+                        s.now()?,
+                        s.today()?,
+                    )?;
+                    (r.stop, Some(r.instance))
+                } else {
+                    let plan = mdbn_tasks::stop_plan(
+                        &s.binding,
+                        &view,
+                        &person,
+                        &status,
+                        s.now()?,
+                        s.today()?,
+                    )?;
+                    (plan, None)
+                };
             let no_open = plan.closed.is_empty();
             let mut result = s
                 .write(&path, plan.ops, write.if_revision.as_deref())
                 .await?;
             result["closed"] = json!(plan.closed);
+            if let Some(instance) = instance {
+                result["date"] = json!(instance.date);
+                result["next"] = json!(instance.next);
+                if let Some(w) = instance.warning {
+                    result["warning"] = json!(w);
+                }
+            }
             if no_open && result.get("warning").is_none() {
                 result["warning"] = json!("no_open_entry");
             }
@@ -910,6 +1044,109 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             "internal",
             "the gate prints its own envelope; it does not run through execute",
         )),
+        TasksCmd::Timer(TimerCmd::Relatorio {
+            target,
+            periodo,
+            de,
+            ate,
+            responsavel,
+            por,
+        }) => {
+            let field = match por.as_str() {
+                "tarefa" => None,
+                "projeto" => Some(("projects", "(sem projeto)")),
+                "marca" => Some(("brand", "(sem marca)")),
+                other => {
+                    return Err(Failure::new(
+                        "invalid_group",
+                        format!("--por {other:?}: use tarefa, projeto or marca"),
+                    ));
+                }
+            };
+            let mut s = Session::open(&target, profile, true).await?;
+            let now = s.now()?.to_string();
+            let window = mdbn_tasks::report_window(
+                periodo.as_deref(),
+                de.as_deref(),
+                ate.as_deref(),
+                &now,
+                s.today()?,
+            )?;
+            let people = match &responsavel {
+                Some(who) => Some(s.config_links(who)?),
+                None => None,
+            };
+            let mut groups: BTreeMap<String, ReportGroup> = BTreeMap::new();
+            let mut total = 0i64;
+            for record in all_records(&mut s.t, &[TASK_TYPE]).await? {
+                let view = view_of(&record);
+                let time = match &people {
+                    // Summed over the person's links; an entry matches one link at most.
+                    Some(links) => links
+                        .iter()
+                        .fold(mdbn_tasks::TaskTime::default(), |acc, l| {
+                            let t =
+                                mdbn_tasks::task_time(&s.binding, &view, Some(l), &window, &now);
+                            mdbn_tasks::TaskTime {
+                                minutes: acc.minutes + t.minutes,
+                                running: acc.running || t.running,
+                            }
+                        }),
+                    None => mdbn_tasks::task_time(&s.binding, &view, None, &window, &now),
+                };
+                if time.minutes == 0 && !time.running {
+                    continue;
+                }
+                total += time.minutes;
+                let keys: Vec<(String, Option<String>)> = match field {
+                    None => {
+                        let effective = s.binding.effective(&view.frontmatter);
+                        let title =
+                            text_of(&effective, s.binding.field("title")).map(|t| t.to_string());
+                        vec![(view.path.clone(), title)]
+                    }
+                    Some((key, none)) => {
+                        let names: Vec<String> = match view.frontmatter.get(s.binding.field(key)) {
+                            Some(Value::String(one)) => vec![one.clone()],
+                            Some(Value::Array(items)) => items
+                                .iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        if names.is_empty() {
+                            vec![(none.to_string(), None)]
+                        } else {
+                            names.into_iter().map(|n| (n, None)).collect()
+                        }
+                    }
+                };
+                for (key, title) in keys {
+                    let g = groups.entry(key).or_insert((0, false, title));
+                    g.0 += time.minutes;
+                    g.1 |= time.running;
+                }
+            }
+            let mut rows: Vec<(String, ReportGroup)> = groups.into_iter().collect();
+            rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+            let groups: Vec<Value> = rows
+                .into_iter()
+                .map(|(key, (minutes, running, title))| {
+                    let mut g = json!({"key": key, "minutes": minutes, "running": running});
+                    if let Some(title) = title {
+                        g["title"] = json!(title);
+                    }
+                    g
+                })
+                .collect();
+            Ok(json!({
+                "from": window.from,
+                "to": window.to,
+                "by": por,
+                "total_minutes": total,
+                "groups": groups,
+            }))
+        }
         TasksCmd::Timer(TimerCmd::Status {
             target,
             responsavel,
@@ -1085,6 +1322,9 @@ struct Clock {
     today: String,
     utc: bool,
 }
+
+/// A report group: minutes, whether an entry still runs, and the task title (by task).
+type ReportGroup = (i64, bool, Option<String>);
 
 /// The task type, the tasks configuration and, for the commands that write times,
 /// the clock, on the route the target resolves to.
