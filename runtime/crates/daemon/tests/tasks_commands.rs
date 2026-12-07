@@ -256,6 +256,36 @@ fn stop_sem_cronometro_avisa() {
 }
 
 #[test]
+fn set_status_fechando_para_o_cronometro() {
+    let f = fixture("tsf", Some("{}"));
+    let (code, v) = f.json(&[
+        "tasks",
+        "create",
+        "Fechar rodando",
+        "--responsavel",
+        "Arthur",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let (code, v) = f.json(&["tasks", "start", &path, "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let start = v["result"]["frontmatter"]["timeEntries"][0]["startTime"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Closing the task by set-status stops the timer in the same write (spec §5.19.5).
+    let (code, v) = f.json(&["tasks", "set-status", &path, "--status", "concluido"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["closed"], serde_json::json!([start]), "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let fm = &v["result"]["frontmatter"];
+    assert_eq!(fm["status"], "concluido", "{v}");
+    assert!(fm["timeEntries"][0]["endTime"].is_string(), "{v}");
+}
+
+#[test]
 fn create_titulo_repetido_da_task_exists() {
     let f = fixture("tcr", Some("{}"));
     let (code, v) = f.json(&["tasks", "create", "Repetida"]);

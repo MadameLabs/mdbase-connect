@@ -1,6 +1,8 @@
 //! Tests for the person's timer on a task: start, stop and retime of time entries.
 
-use mdbn_tasks::{Binding, TaskView, open_entries, retime, start, stop, stop_plan};
+use mdbn_tasks::{
+    Binding, TaskView, open_entries, retime, set_status_plan, start, stop, stop_plan,
+};
 use serde_json::{Map, Value, json};
 
 const TASK_TYPE: &str = include_str!("fixtures/task-type.json");
@@ -389,4 +391,67 @@ fn stop_relata_as_entradas_fechadas() {
         plano.closed
     );
     assert_eq!(plano.ops.len(), 1, "the status is still written");
+}
+
+// Spec §5.19.5: closing a task stops the time entries still running on it.
+
+#[test]
+fn set_status_fechando_para_toda_entrada_aberta() {
+    let b = binding();
+    let t = tarefa(json!({
+        "status": "em-andamento",
+        "timeEntries": [
+            {"startTime": "2026-11-16T08:00:00.000Z", "endTime": "2026-11-16T08:30:00.000Z", "description": "pessoa: [[Arthur Cardoso]]"},
+            {"startTime": "2026-11-16T09:00:00.000Z", "description": "pessoa: [[Arthur Cardoso]]"},
+            {"startTime": "2026-11-16T09:30:00.000Z", "description": "pessoa: [[Mayara Almeida]]"}
+        ]
+    }));
+    let plan = set_status_plan(&b, &t, "concluido", None, AGORA, HOJE).expect("closes");
+    let fields = campos(unica_operacao(&plan.ops));
+    assert_eq!(fields.get("status"), Some(&json!("concluido")));
+    assert_eq!(fields.get("completedDate"), Some(&json!(HOJE)));
+    assert_eq!(
+        fields.get("timeEntries"),
+        Some(&json!([
+            {"startTime": "2026-11-16T08:00:00.000Z", "endTime": "2026-11-16T08:30:00.000Z", "description": "pessoa: [[Arthur Cardoso]]"},
+            {"startTime": "2026-11-16T09:00:00.000Z", "description": "pessoa: [[Arthur Cardoso]]", "endTime": AGORA},
+            {"startTime": "2026-11-16T09:30:00.000Z", "description": "pessoa: [[Mayara Almeida]]", "endTime": AGORA}
+        ]))
+    );
+    assert_eq!(
+        plan.closed,
+        vec![
+            "2026-11-16T09:00:00.000Z".to_string(),
+            "2026-11-16T09:30:00.000Z".to_string()
+        ]
+    );
+}
+
+#[test]
+fn set_status_aberto_nao_mexe_no_cronometro() {
+    let b = binding();
+    let t = tarefa(json!({
+        "status": "em-andamento",
+        "timeEntries": [{"startTime": "2026-11-16T09:00:00.000Z", "description": "pessoa: [[Arthur Cardoso]]"}]
+    }));
+    let plan = set_status_plan(&b, &t, "pausa", None, AGORA, HOJE).expect("status");
+    let fields = campos(unica_operacao(&plan.ops));
+    assert_eq!(fields.get("status"), Some(&json!("pausa")));
+    assert!(!fields.contains_key("timeEntries"));
+    assert!(plan.closed.is_empty());
+}
+
+#[test]
+fn set_status_fechando_sem_entrada_aberta_so_grava_status() {
+    let b = binding();
+    let t = tarefa(json!({
+        "status": "em-andamento",
+        "timeEntries": [{"startTime": "2026-11-16T09:00:00.000Z", "endTime": "2026-11-16T09:10:00.000Z"}]
+    }));
+    let plan =
+        set_status_plan(&b, &t, "cancelado", Some("2026-11-10"), AGORA, HOJE).expect("closes");
+    let fields = campos(unica_operacao(&plan.ops));
+    assert_eq!(fields.get("completedDate"), Some(&json!("2026-11-10")));
+    assert!(!fields.contains_key("timeEntries"));
+    assert!(plan.closed.is_empty());
 }

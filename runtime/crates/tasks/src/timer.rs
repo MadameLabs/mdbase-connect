@@ -165,6 +165,49 @@ pub fn stop_plan(
     })
 }
 
+/// Plans a status change, as [`crate::set_status`], and stops the timers still
+/// running when the status closes the task (tasknotes-spec §5.19.5): every open
+/// entry, whoever runs it, ends at `now` in the same update. An open status leaves
+/// the entries as they are. `closed` reports the stored start of each entry stopped.
+pub fn set_status_plan(
+    b: &Binding,
+    t: &TaskView,
+    status: &str,
+    completed_date: Option<&str>,
+    now: &str,
+    today: &str,
+) -> Result<StopPlan, TaskError> {
+    let mut fields = status_fields(b, &t.frontmatter, status, completed_date, today)?;
+    let mut entries = entries_of(b, t);
+    let closing: Vec<usize> = if b.is_closed(status) {
+        (0..entries.len())
+            .filter(|&i| is_open(&entries[i]))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut closed = Vec::with_capacity(closing.len());
+    if !closing.is_empty() {
+        check_instant(now, "invalid_now")?;
+        for &i in &closing {
+            check_after_start(&entries[i], now)?;
+            closed.push(
+                text(&entries[i], "startTime")
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+            if let Some(entry) = entries[i].as_object_mut() {
+                entry.insert("endTime".to_string(), json!(now));
+            }
+        }
+        fields.insert(b.field("timeEntries").to_string(), Value::Array(entries));
+    }
+    Ok(StopPlan {
+        ops: vec![update(t, fields)],
+        closed,
+    })
+}
+
 /// Plans the correction of a closed entry, found by its stored start. A new start
 /// or end replaces the old one; the reason is required but is not stored in the
 /// entry, which has no field for it (the caller's audit log keeps it).

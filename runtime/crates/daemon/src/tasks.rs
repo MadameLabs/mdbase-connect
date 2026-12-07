@@ -687,14 +687,22 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
         } => {
             let mut s = Session::open(&target, profile, true).await?;
             let view = s.view(&path).await?;
-            let op = mdbn_tasks::set_status(
+            // A closed status also stops the timers still running (spec §5.19.5).
+            let plan = mdbn_tasks::set_status_plan(
                 &s.binding,
                 &view,
                 &status,
                 completed_date.as_deref(),
+                s.now()?,
                 s.today()?,
             )?;
-            s.write(&path, vec![op], write.if_revision.as_deref()).await
+            let mut result = s
+                .write(&path, plan.ops, write.if_revision.as_deref())
+                .await?;
+            if !plan.closed.is_empty() {
+                result["closed"] = json!(plan.closed);
+            }
+            Ok(result)
         }
         TasksCmd::SetDates {
             target,
