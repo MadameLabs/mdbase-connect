@@ -144,6 +144,10 @@ pub(crate) enum TasksCmd {
         /// The day it was completed (closed statuses only; default: today).
         #[arg(long, value_name = "D")]
         completed_date: Option<String>,
+        /// Close a recurring task for good. Without it a closed status is refused on a
+        /// recurring task: complete one day with `complete-instance`.
+        #[arg(long)]
+        encerrar_recorrencia: bool,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -219,6 +223,30 @@ pub(crate) enum TasksCmd {
         target: Target,
         /// Task path.
         path: String,
+        #[command(flatten)]
+        write: TaskWrite,
+    },
+    /// Complete one day of a recurring task and move `scheduled` to the next one.
+    CompleteInstance {
+        #[command(flatten)]
+        target: Target,
+        /// Task path.
+        path: String,
+        /// The day (YYYY-MM-DD; default: scheduled, then due, then today).
+        #[arg(long, value_name = "D")]
+        date: Option<String>,
+        #[command(flatten)]
+        write: TaskWrite,
+    },
+    /// Undo the completion of one day of a recurring task.
+    UncompleteInstance {
+        #[command(flatten)]
+        target: Target,
+        /// Task path.
+        path: String,
+        /// The day (YYYY-MM-DD; default: scheduled, then due, then today).
+        #[arg(long, value_name = "D")]
+        date: Option<String>,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -752,10 +780,25 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             path,
             status,
             completed_date,
+            encerrar_recorrencia,
             write,
         } => {
             let mut s = Session::open(&target, profile, true).await?;
             let view = s.view(&path).await?;
+            // Spec §5.7: a recurring completion is not a base status rewrite.
+            let recurring = view
+                .frontmatter
+                .get(s.binding.field("recurrence"))
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.trim().is_empty());
+            if recurring && s.binding.is_closed(&status) && !encerrar_recorrencia {
+                return Err(Failure::new(
+                    "recurring_task",
+                    format!(
+                        "{path} repeats: complete one day with `mdbase tasks complete-instance`, or pass --encerrar-recorrencia to close it for good"
+                    ),
+                ));
+            }
             // A closed status also stops the timers still running (spec §5.19.5).
             let plan = mdbn_tasks::set_status_plan(
                 &s.binding,
@@ -845,6 +888,38 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             let mut s = Session::open(&target, profile, false).await?;
             let view = s.view(&path).await?;
             let op = mdbn_tasks::unarchive(&s.binding, &view)?;
+            s.write(&path, vec![op], write.if_revision.as_deref()).await
+        }
+        TasksCmd::CompleteInstance {
+            target,
+            path,
+            date,
+            write,
+        } => {
+            let mut s = Session::open(&target, profile, true).await?;
+            let view = s.view(&path).await?;
+            let plan =
+                mdbn_tasks::complete_instance(&s.binding, &view, date.as_deref(), s.today()?)?;
+            let mut result = s
+                .write(&path, vec![plan.op], write.if_revision.as_deref())
+                .await?;
+            result["date"] = json!(plan.date);
+            result["next"] = json!(plan.next);
+            if let Some(w) = plan.warning {
+                result["warning"] = json!(w);
+            }
+            Ok(result)
+        }
+        TasksCmd::UncompleteInstance {
+            target,
+            path,
+            date,
+            write,
+        } => {
+            let mut s = Session::open(&target, profile, true).await?;
+            let view = s.view(&path).await?;
+            let op =
+                mdbn_tasks::uncomplete_instance(&s.binding, &view, date.as_deref(), s.today()?)?;
             s.write(&path, vec![op], write.if_revision.as_deref()).await
         }
         TasksCmd::Skip {

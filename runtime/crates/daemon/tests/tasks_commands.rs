@@ -566,6 +566,67 @@ fn timer_relatorio_soma_por_tarefa_pessoa_e_projeto() {
 }
 
 #[test]
+fn recorrente_conclui_o_dia_e_set_status_nao_fecha() {
+    let f = fixture("trc", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Toda terca", "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let out = f.run(&[
+        "update",
+        &path,
+        "--fields",
+        r#"{"scheduled":"2026-12-08","recurrence":"DTSTART:20261201;FREQ=WEEKLY;BYDAY=TU"}"#,
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let (code, v) = f.json(&["tasks", "complete-instance", &path]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["date"], "2026-12-08", "{v}");
+    assert_eq!(v["result"]["next"], "2026-12-15", "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let fm = &v["result"]["frontmatter"];
+    assert_eq!(
+        fm["complete_instances"],
+        serde_json::json!(["2026-12-08"]),
+        "{v}"
+    );
+    assert_eq!(fm["scheduled"], "2026-12-15", "{v}");
+    assert_ne!(fm["status"], "concluido", "{v}");
+
+    let (code, v) = f.json(&[
+        "tasks",
+        "uncomplete-instance",
+        &path,
+        "--date",
+        "2026-12-08",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    assert_eq!(v["result"]["frontmatter"]["scheduled"], "2026-12-08", "{v}");
+
+    // Closing a recurring task by status ends the recurrence: only on purpose.
+    let (code, v) = f.json(&["tasks", "set-status", &path, "--status", "concluido"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "recurring_task", "{v}");
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-status",
+        &path,
+        "--status",
+        "concluido",
+        "--encerrar-recorrencia",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    // An open status is fine without the flag.
+    let (code, v) = f.json(&["tasks", "set-status", &path, "--status", "pausa"]);
+    assert_eq!(code, 0, "{v}");
+}
+
+#[test]
 fn responsavel_grupo_recusa_o_cronometro() {
     let f = fixture(
         "tgr",
