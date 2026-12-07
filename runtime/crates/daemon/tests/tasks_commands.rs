@@ -288,7 +288,13 @@ fn set_status_fechando_para_o_cronometro() {
 #[test]
 fn unarchive_desfaz_o_archive() {
     let f = fixture("tua", Some("{}"));
-    let (code, v) = f.json(&["tasks", "create", "Arquivar e voltar", "--responsavel", "Arthur"]);
+    let (code, v) = f.json(&[
+        "tasks",
+        "create",
+        "Arquivar e voltar",
+        "--responsavel",
+        "Arthur",
+    ]);
     assert_eq!(code, 0, "{v}");
     let path = v["result"]["path"].as_str().unwrap().to_string();
     let (_, v) = f.json(&["tasks", "show", &path]);
@@ -307,15 +313,25 @@ fn list_filtra_por_prioridade_tag_prazo_e_limite() {
     let f = fixture("tlf", Some("{}"));
     let mut paths = Vec::new();
     for (title, fields) in [
-        ("Atrasada alta", r#"{"priority":"alta","due":"2000-01-03","tags":["task","ops"]}"#),
-        ("Futura alta", r#"{"priority":"alta","due":"2999-01-01T09:00:00Z"}"#),
+        (
+            "Atrasada alta",
+            r#"{"priority":"alta","due":"2000-01-03","tags":["task","ops"]}"#,
+        ),
+        (
+            "Futura alta",
+            r#"{"priority":"alta","due":"2999-01-01T09:00:00Z"}"#,
+        ),
         ("Sem prazo", r#"{"priority":"baixa"}"#),
     ] {
         let (code, v) = f.json(&["tasks", "create", title, "--responsavel", "Arthur"]);
         assert_eq!(code, 0, "{v}");
         let path = v["result"]["path"].as_str().unwrap().to_string();
         let out = f.run(&["update", &path, "--fields", fields]);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         paths.push(path);
     }
     let listed = |args: &[&str]| -> Vec<String> {
@@ -337,11 +353,17 @@ fn list_filtra_por_prioridade_tag_prazo_e_limite() {
         v
     };
 
-    assert_eq!(listed(&["--prioridade", "alta"]), sorted(vec![paths[0].clone(), paths[1].clone()]));
+    assert_eq!(
+        listed(&["--prioridade", "alta"]),
+        sorted(vec![paths[0].clone(), paths[1].clone()])
+    );
     assert_eq!(listed(&["--tag", "#ops"]), vec![paths[0].clone()]);
     assert_eq!(listed(&["--atrasadas"]), vec![paths[0].clone()]);
     assert_eq!(listed(&["--vence", "2999-01-01"]), vec![paths[1].clone()]);
-    assert_eq!(listed(&["--prioridade", "alta", "--atrasadas"]), vec![paths[0].clone()]);
+    assert_eq!(
+        listed(&["--prioridade", "alta", "--atrasadas"]),
+        vec![paths[0].clone()]
+    );
     assert_eq!(listed(&["--limite", "2"]).len(), 2);
 
     let (code, v) = f.json(&["tasks", "list", "--vence", "sexta"]);
@@ -480,6 +502,67 @@ fn timer_status_lista_so_os_da_pessoa() {
     let entries = v["result"].as_array().unwrap();
     assert_eq!(entries.len(), 1, "{v}");
     assert_eq!(entries[0]["person"], "Mayara", "{v}");
+}
+
+#[test]
+fn timer_relatorio_soma_por_tarefa_pessoa_e_projeto() {
+    let f = fixture("ttr", Some("{}"));
+    let mut paths = Vec::new();
+    for (title, who, fields) in [
+        (
+            "Relatorio A",
+            "Arthur",
+            r#"{"projects":["[[P1]]"],"timeEntries":[{"startTime":"2026-11-02T09:00:00.000-03:00","endTime":"2026-11-02T10:30:00.000-03:00","description":"pessoa: Arthur"}]}"#,
+        ),
+        (
+            "Relatorio B",
+            "Mayara",
+            r#"{"projects":["[[P1]]","[[P2]]"],"timeEntries":[{"startTime":"2026-11-02T14:00:00.000-03:00","endTime":"2026-11-02T14:30:00.000-03:00","description":"pessoa: Mayara"},{"startTime":"2026-11-03T14:00:00.000-03:00","endTime":"2026-11-03T15:00:00.000-03:00","description":"pessoa: Mayara"}]}"#,
+        ),
+    ] {
+        let (code, v) = f.json(&["tasks", "create", title, "--responsavel", who]);
+        assert_eq!(code, 0, "{v}");
+        let path = v["result"]["path"].as_str().unwrap().to_string();
+        let out = f.run(&["update", &path, "--fields", fields]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        paths.push(path);
+    }
+    let dia = ["--de", "2026-11-02", "--ate", "2026-11-02"];
+
+    let mut args = vec!["tasks", "timer", "relatorio"];
+    args.extend_from_slice(&dia);
+    let (code, v) = f.json(&args);
+    assert_eq!(code, 0, "{v}");
+    let r = &v["result"];
+    assert_eq!(r["from"], "2026-11-02", "{v}");
+    assert_eq!(r["total_minutes"], 120, "{v}");
+    assert_eq!(r["groups"][0]["key"], paths[0].as_str(), "{v}");
+    assert_eq!(r["groups"][0]["minutes"], 90, "{v}");
+    assert_eq!(r["groups"][1]["minutes"], 30, "{v}");
+
+    let mut args = vec!["tasks", "timer", "relatorio", "--responsavel", "Mayara"];
+    args.extend_from_slice(&dia);
+    let (_, v) = f.json(&args);
+    assert_eq!(v["result"]["total_minutes"], 30, "{v}");
+
+    // A task in two projects counts in each; the total counts it once.
+    let mut args = vec!["tasks", "timer", "relatorio", "--por", "projeto"];
+    args.extend_from_slice(&dia);
+    let (_, v) = f.json(&args);
+    let r = &v["result"];
+    assert_eq!(r["total_minutes"], 120, "{v}");
+    assert_eq!(r["groups"][0]["key"], "[[P1]]", "{v}");
+    assert_eq!(r["groups"][0]["minutes"], 120, "{v}");
+    assert_eq!(r["groups"][1]["key"], "[[P2]]", "{v}");
+    assert_eq!(r["groups"][1]["minutes"], 30, "{v}");
+
+    let (code, v) = f.json(&["tasks", "timer", "relatorio", "--periodo", "ano"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "invalid_period", "{v}");
 }
 
 #[test]
