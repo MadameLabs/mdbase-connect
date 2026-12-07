@@ -2,8 +2,8 @@
 //! blockers, archive and skipped occurrences.
 
 use mdbn_tasks::{
-    Binding, TaskView, archive, block, is_open, link_projects, set_status, skip, unarchive, unblock, unskip,
-    wikilink,
+    Binding, TaskView, archive, block, is_open, link_projects, set_status, skip, unarchive,
+    unblock, unskip, wikilink,
 };
 use serde_json::{Map, Value, json};
 
@@ -345,7 +345,10 @@ fn data_explicita_substitui_ao_fechar_de_novo() {
 #[test]
 fn desarquivar_tira_so_a_tag_de_arquivo() {
     let b = binding();
-    let t = tarefa("06-tarefas/A.md", json!({"tags": ["task", "archived", "projeto-x"]}));
+    let t = tarefa(
+        "06-tarefas/A.md",
+        json!({"tags": ["task", "archived", "projeto-x"]}),
+    );
     let op = unarchive(&b, &t).expect("unarchives");
     assert_eq!(campos(&op).get("tags"), Some(&json!(["task", "projeto-x"])));
 }
