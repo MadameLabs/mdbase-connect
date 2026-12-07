@@ -52,11 +52,20 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
     ),
 ];
 
+/// Advisory lock key that serializes migrations across gateways.
+const MIGRATION_LOCK: i64 = 0x6d64_626e_6c73_6d67;
+
 /// Apply pending migrations in one transaction. Concurrent gateways starting at
-/// once serialize on the migrations table's lock (startup only, never on the
-/// request path).
+/// once serialize on a transaction-scoped advisory lock taken before the
+/// migrations table is created: two `CREATE TABLE IF NOT EXISTS` racing on an
+/// empty database fail with a duplicate `pg_type` key (startup only, never on
+/// the request path).
 pub async fn migrate(c: &mut tokio_postgres::Client) -> Result<Vec<i32>> {
-    c.batch_execute(
+    let tx = c.transaction().await.map_err(db)?;
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
+        .await
+        .map_err(db)?;
+    tx.batch_execute(
         "CREATE TABLE IF NOT EXISTS ls_schema_migrations (
            version integer PRIMARY KEY,
            name text NOT NULL,
@@ -64,7 +73,6 @@ pub async fn migrate(c: &mut tokio_postgres::Client) -> Result<Vec<i32>> {
     )
     .await
     .map_err(db)?;
-    let tx = c.transaction().await.map_err(db)?;
     tx.batch_execute("LOCK TABLE ls_schema_migrations IN EXCLUSIVE MODE")
         .await
         .map_err(db)?;
