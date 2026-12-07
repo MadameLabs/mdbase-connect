@@ -73,7 +73,7 @@ pub fn create(b: &Binding, c: &TasksConfig, n: &NewTask) -> Result<Value, TaskEr
         b.field("assignees"),
         people_of(c, &n.assignees)?,
     );
-    insert_list(&mut fields, "brand", brand_of(n));
+    insert_list(&mut fields, "brand", brand_of(c, n)?);
     insert_list(&mut fields, b.field("projects"), links(&n.projects));
     for (key, value) in date_fields(b, &Map::new(), &n.dates)? {
         if !value.is_null() {
@@ -135,7 +135,7 @@ pub fn promote(
         b.field("assignees"),
         &people_of(c, &n.assignees)?,
     );
-    merge_into(&mut fields, note, "brand", &brand_of(n));
+    merge_into(&mut fields, note, "brand", &brand_of(c, n)?);
     merge_into(&mut fields, note, b.field("projects"), &links(&n.projects));
     fields.extend(date_fields(b, &note.frontmatter, &n.dates)?);
 
@@ -258,11 +258,40 @@ fn people_of(c: &TasksConfig, names: &[String]) -> Result<Vec<String>, TaskError
     Ok(people)
 }
 
-fn brand_of(n: &NewTask) -> Vec<String> {
+fn brand_of(c: &TasksConfig, n: &NewTask) -> Result<Vec<String>, TaskError> {
     match &n.brand {
-        Some(brand) => links(std::slice::from_ref(brand)),
-        None => Vec::new(),
+        Some(brand) => Ok(links(&[resolve_brand(c, brand)?])),
+        None => Ok(Vec::new()),
     }
+}
+
+/// The name of a brand's note, from an alias or the note name itself.
+///
+/// Without `brands` in the config, the name is used as given. With it, an alias
+/// (any case) gives its note name, a note name passes, and anything else fails
+/// with `marca_desconhecida`, naming the accepted notes: a wikilink to a note
+/// that does not exist would be written without any error.
+pub fn resolve_brand(c: &TasksConfig, brand: &str) -> Result<String, TaskError> {
+    let raw = strip_brackets(brand);
+    if c.brands.is_empty() || raw.is_empty() {
+        return Ok(raw.to_string());
+    }
+    if let Some(note) = c.brands.get(&raw.to_lowercase()) {
+        return Ok(note.clone());
+    }
+    if c.brands.values().any(|note| note == raw) {
+        return Ok(raw.to_string());
+    }
+    let mut notes: Vec<&str> = c.brands.values().map(String::as_str).collect();
+    notes.sort_unstable();
+    notes.dedup();
+    Err(TaskError::new(
+        "marca_desconhecida",
+        format!(
+            "no brand note named {raw}; use one of: {}",
+            notes.join(", ")
+        ),
+    ))
 }
 
 /// Wikilinks for the given names, blanks dropped and duplicates removed.

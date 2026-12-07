@@ -18,6 +18,9 @@ pub struct TasksConfig {
     pub people: BTreeMap<String, Vec<String>>,
     /// Assignee values refused on write, mapped to the alias they should use instead.
     pub refused_assignees: BTreeMap<String, String>,
+    /// Brand alias (lower case) to the name of the brand's note. When set, a brand
+    /// on write must be one of these aliases or note names.
+    pub brands: BTreeMap<String, String>,
     /// Status a new task starts with, when the collection sets one.
     pub initial_status: Option<String>,
     /// Glob patterns of the paths where project notes live (`*` matches within one
@@ -72,6 +75,23 @@ impl TasksConfig {
             }
         };
 
+        let brands = match obj.get("brands") {
+            None => BTreeMap::new(),
+            Some(value) => {
+                let map = value
+                    .as_object()
+                    .ok_or_else(|| invalid("brands must be an object"))?;
+                map.iter()
+                    .map(|(alias, note)| {
+                        let note = note
+                            .as_str()
+                            .ok_or_else(|| invalid("brands values must be strings"))?;
+                        Ok((alias.to_lowercase(), note.to_string()))
+                    })
+                    .collect::<Result<_, TaskError>>()?
+            }
+        };
+
         let initial_status = match obj.get("initial_status") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.clone()),
@@ -92,6 +112,7 @@ impl TasksConfig {
             required_on_create,
             people,
             refused_assignees,
+            brands,
             initial_status,
             project_paths,
             gate_fora_de,
