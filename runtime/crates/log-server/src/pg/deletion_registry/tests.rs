@@ -29,8 +29,26 @@ async fn fresh_url() -> Option<String> {
         .batch_execute(&format!("CREATE DATABASE {name}"))
         .await
         .unwrap();
-    let (base, _) = url.rsplit_once('/').unwrap();
-    Some(format!("{base}/{name}"))
+    Some(with_dbname(&url, &name))
+}
+
+/// The same server with another database, for a `postgres://` URL or a
+/// `key=value` connection string (the native CI job uses the second).
+fn with_dbname(url: &str, db: &str) -> String {
+    match url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"))
+    {
+        Some(rest) => {
+            let (authority, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            let query = tail
+                .split_once('?')
+                .map(|(_, q)| format!("?{q}"))
+                .unwrap_or_default();
+            format!("postgres://{authority}/{db}{query}")
+        }
+        None => format!("{url} dbname={db}"),
+    }
 }
 
 fn rec(label: &str, epoch: u64) -> CollectionDeletionRecord {
