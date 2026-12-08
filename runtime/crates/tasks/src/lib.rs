@@ -23,7 +23,9 @@ mod timer;
 
 pub use binding::{Binding, ROLES};
 pub use config::TasksConfig;
-pub use create::{NewTask, create, initial_status, path_for, promote, resolve_person};
+pub use create::{
+    NewTask, create, initial_status, path_for, promote, resolve_brand, resolve_person,
+};
 pub use dates::{DateChange, DateEdit, date_fields, localize, set_dates};
 pub use filter::{ListFilter, list_day, matches_filter};
 pub use plan::{

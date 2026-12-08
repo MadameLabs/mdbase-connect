@@ -441,3 +441,47 @@ fn promover_grava_datas_e_compara_com_as_da_nota() {
     .expect_err("existing start is later");
     assert_eq!(err.code, "due_before_scheduled");
 }
+
+#[test]
+fn apelido_de_marca_vira_a_nota_da_marca() {
+    let b = binding();
+    let c = config(json!({"brands": {"madame-labs": "Madame_Labs", "capishop": "CapiShop"}}));
+    let mut n = nova("Revisar X");
+    n.brand = Some("madame-labs".to_string());
+    let op = create(&b, &c, &n).expect("alias resolves");
+    assert_eq!(campos(&op).get("brand"), Some(&json!(["[[Madame_Labs]]"])));
+    n.brand = Some("[[CAPISHOP]]".to_string());
+    let op = create(&b, &c, &n).expect("alias is case-insensitive");
+    assert_eq!(campos(&op).get("brand"), Some(&json!(["[[CapiShop]]"])));
+}
+
+#[test]
+fn marca_pelo_nome_da_nota_passa() {
+    let b = binding();
+    let c = config(json!({"brands": {"madame-labs": "Madame_Labs"}}));
+    let mut n = nova("Revisar X");
+    n.brand = Some("[[Madame_Labs]]".to_string());
+    let op = create(&b, &c, &n).expect("note name is accepted");
+    assert_eq!(campos(&op).get("brand"), Some(&json!(["[[Madame_Labs]]"])));
+}
+
+#[test]
+fn marca_fora_do_mapa_recusa() {
+    let b = binding();
+    let c = config(json!({"brands": {"madame-labs": "Madame_Labs"}}));
+    let mut n = nova("Revisar X");
+    n.brand = Some("madame_lab".to_string());
+    let err = create(&b, &c, &n).expect_err("unknown brand");
+    assert_eq!(err.code, "marca_desconhecida");
+    assert!(err.message.contains("Madame_Labs"), "{}", err.message);
+    let t = nota(json!({"title": "Ideia"}));
+    let err = promote(&b, &c, &t, &n, AGORA).expect_err("unknown brand on promote");
+    assert_eq!(err.code, "marca_desconhecida");
+}
+
+#[test]
+fn brands_com_formato_errado_e_config_invalida() {
+    let err =
+        TasksConfig::from_json(&json!({"brands": ["Madame_Labs"]})).expect_err("not an object");
+    assert_eq!(err.code, "config_invalid");
+}
