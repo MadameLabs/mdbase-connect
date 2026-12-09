@@ -1247,11 +1247,11 @@ fn gate_claude_tem_envelope() {
         "{ctx}"
     );
     assert!(
-        ctx.contains("o agente escolhe a tarefa provável ou cria uma, sempre avisando qual"),
+        ctx.contains("marque a provável como recomendada e pergunte; nunca escolha nem crie tarefa sozinho"),
         "{ctx}"
     );
-    assert!(ctx.contains("manutenção rápida não abre tarefa"), "{ctx}");
-    assert!(!ctx.contains("nunca escolher ou criar"), "{ctx}");
+    assert!(ctx.contains("Manutenção rápida não abre tarefa"), "{ctx}");
+    assert!(!ctx.contains("o agente escolhe a tarefa provável"), "{ctx}");
     for old in [
         "--session",
         "--agent",
