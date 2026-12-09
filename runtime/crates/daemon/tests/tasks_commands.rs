@@ -1242,10 +1242,16 @@ fn gate_claude_tem_envelope() {
     assert!(ctx.contains("aprovacao") && ctx.contains("pausa"), "{ctx}");
     assert_eq!(
         stop_list(&ctx),
-        "aprovacao (terminou e precisa de conferência), pausa (só stand-by real), \
+        "aprovacao (só entre pessoas, para pedir conferência; o agente não usa), pausa (só stand-by real), \
          concluido (verificável sozinho, ou já confirmado), cancelado (abandonado)",
         "{ctx}"
     );
+    assert!(
+        ctx.contains("o agente escolhe a tarefa provável ou cria uma, sempre avisando qual"),
+        "{ctx}"
+    );
+    assert!(ctx.contains("manutenção rápida não abre tarefa"), "{ctx}");
+    assert!(!ctx.contains("nunca escolher ou criar"), "{ctx}");
     for old in [
         "--session",
         "--agent",
