@@ -1761,7 +1761,9 @@ impl<S: Store> Replica<S> {
         self.pending_keys.insert(order, touches);
         if let Some((dorder, dtouches, dplanned)) = dismiss_meta {
             let view = StoreView::new(&self.store, self.catalog.clone());
-            self.layer.apply_effects(&view, &dplanned.effects);
+            for e in &dplanned.effects {
+                self.layer.apply_effect(&view, e);
+            }
             self.touch.add(dorder, &dtouches);
             self.pending_keys.insert(dorder, dtouches);
         }
