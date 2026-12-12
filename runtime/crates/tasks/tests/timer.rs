@@ -1,7 +1,8 @@
 //! Tests for the person's timer on a task: start, stop and retime of time entries.
 
 use mdbn_tasks::{
-    Binding, TaskView, open_entries, retime, set_status_plan, start, stop, stop_plan,
+    Binding, TaskView, open_entries, retime, set_status_plan, set_status_with_timer, start, stop,
+    stop_plan,
 };
 use serde_json::{Map, Value, json};
 
@@ -454,4 +455,82 @@ fn set_status_fechando_sem_entrada_aberta_so_grava_status() {
     assert_eq!(fields.get("completedDate"), Some(&json!("2026-11-10")));
     assert!(!fields.contains_key("timeEntries"));
     assert!(plan.closed.is_empty());
+}
+
+// set-status em-andamento liga o cronômetro do responsável na mesma escrita, para o
+// auto-start do TaskNotes não ligar um sem dono em cada máquina com o Obsidian aberto.
+
+#[test]
+fn set_status_em_andamento_liga_cronometro() {
+    let b = binding();
+    let t = tarefa(json!({"status": "to-do", "timeEntries": []}));
+    let plan = set_status_with_timer(&b, &t, "em-andamento", None, Some(ARTHUR), AGORA, HOJE)
+        .expect("starts");
+    let fields = campos(unica_operacao(&plan.ops));
+    assert_eq!(fields.get("status"), Some(&json!("em-andamento")));
+    assert_eq!(
+        fields.get("timeEntries"),
+        Some(&json!([{"startTime": AGORA, "description": "pessoa: [[Arthur Cardoso]]"}]))
+    );
+    assert!(plan.closed.is_empty());
+}
+
+#[test]
+fn set_status_em_andamento_com_registro_sem_dono_so_grava_status() {
+    let b = binding();
+    let t = tarefa(json!({
+        "status": "em-andamento",
+        "timeEntries": [{"startTime": "2026-11-16T09:00:00.000Z", "description": "Started by Auto-start time tracking"}]
+    }));
+    let plan = set_status_with_timer(&b, &t, "em-andamento", None, Some(ARTHUR), AGORA, HOJE)
+        .expect("status only");
+    let fields = campos(unica_operacao(&plan.ops));
+    assert_eq!(fields.get("status"), Some(&json!("em-andamento")));
+    assert!(fields.get("timeEntries").is_none(), "{fields:?}");
+}
+
+#[test]
+fn set_status_em_andamento_com_registro_de_outra_pessoa_so_grava_status() {
+    let b = binding();
+    let t = tarefa(json!({
+        "status": "em-andamento",
+        "timeEntries": [{"startTime": "2026-11-16T09:00:00.000Z", "description": "pessoa: [[Mayara Almeida]]"}]
+    }));
+    let plan = set_status_with_timer(&b, &t, "em-andamento", None, Some(ARTHUR), AGORA, HOJE)
+        .expect("status only");
+    assert!(
+        campos(unica_operacao(&plan.ops))
+            .get("timeEntries")
+            .is_none()
+    );
+}
+
+#[test]
+fn set_status_em_andamento_sem_pessoa_recusa() {
+    let b = binding();
+    let t = tarefa(json!({"status": "to-do"}));
+    let err = set_status_with_timer(&b, &t, "em-andamento", None, None, AGORA, HOJE)
+        .expect_err("no person");
+    assert_eq!(err.code, "missing_person");
+}
+
+#[test]
+fn set_status_outro_status_com_pessoa_recusa() {
+    let b = binding();
+    let t = tarefa(json!({"status": "to-do"}));
+    let err = set_status_with_timer(&b, &t, "pausa", None, Some(ARTHUR), AGORA, HOJE)
+        .expect_err("person needs em-andamento");
+    assert_eq!(err.code, "responsavel_requires_in_progress");
+}
+
+#[test]
+fn set_status_outro_status_igual_ao_antigo() {
+    let b = binding();
+    let t = tarefa(json!({
+        "status": "em-andamento",
+        "timeEntries": [{"startTime": "2026-11-16T09:00:00.000Z", "description": "pessoa: [[Arthur Cardoso]]"}]
+    }));
+    let novo = set_status_with_timer(&b, &t, "concluido", None, None, AGORA, HOJE).expect("closes");
+    let antigo = set_status_plan(&b, &t, "concluido", None, AGORA, HOJE).expect("closes");
+    assert_eq!(novo, antigo);
 }

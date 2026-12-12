@@ -208,6 +208,48 @@ pub fn set_status_plan(
     })
 }
 
+/// Plans a status change as [`set_status_plan`], except that `em-andamento` also
+/// starts `person`'s timer in the same update, as [`start`] does, when the task has
+/// no open entry. A task in progress without a running entry is what makes the
+/// TaskNotes auto-start workflow open an ownerless one on every device that sees the
+/// change; with an entry already open, whoever runs it, only the status is written.
+///
+/// `person` is required for `em-andamento` on a task with no open entry
+/// (`missing_person`) and refused with any other status
+/// (`responsavel_requires_in_progress`).
+pub fn set_status_with_timer(
+    b: &Binding,
+    t: &TaskView,
+    status: &str,
+    completed_date: Option<&str>,
+    person: Option<&str>,
+    now: &str,
+    today: &str,
+) -> Result<StopPlan, TaskError> {
+    if status != IN_PROGRESS {
+        if person.is_some() {
+            return Err(TaskError::new(
+                "responsavel_requires_in_progress",
+                format!("a person starts a timer only with {IN_PROGRESS}, not {status}"),
+            ));
+        }
+        return set_status_plan(b, t, status, completed_date, now, today);
+    }
+    if !open_entries(b, t).is_empty() {
+        return set_status_plan(b, t, status, completed_date, now, today);
+    }
+    let Some(person) = person else {
+        return Err(TaskError::new(
+            "missing_person",
+            format!("{IN_PROGRESS} starts a timer: pass the person whose timer it is"),
+        ));
+    };
+    Ok(StopPlan {
+        ops: start(b, t, person, now)?,
+        closed: Vec::new(),
+    })
+}
+
 /// Plans the correction of a closed entry, found by its stored start. A new start
 /// or end replaces the old one; the reason is required but is not stored in the
 /// entry, which has no field for it (the caller's audit log keeps it).
