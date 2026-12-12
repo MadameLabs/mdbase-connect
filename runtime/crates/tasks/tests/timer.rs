@@ -534,3 +534,20 @@ fn set_status_outro_status_igual_ao_antigo() {
     let antigo = set_status_plan(&b, &t, "concluido", None, AGORA, HOJE).expect("closes");
     assert_eq!(novo, antigo);
 }
+
+#[test]
+fn set_status_em_andamento_com_data_de_conclusao_recusa() {
+    let b = binding();
+    let t = tarefa(json!({"status": "to-do"}));
+    let err = set_status_with_timer(
+        &b,
+        &t,
+        "em-andamento",
+        Some(HOJE),
+        Some(ARTHUR),
+        AGORA,
+        HOJE,
+    )
+    .expect_err("a completed date needs a closed status");
+    assert_eq!(err.code, "completed_date_requires_closed_status");
+}

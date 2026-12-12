@@ -238,6 +238,8 @@ pub fn set_status_with_timer(
     if !open_entries(b, t).is_empty() {
         return set_status_plan(b, t, status, completed_date, now, today);
     }
+    // Refuses what the status alone refuses (a completed date on an open status).
+    status_fields(b, &t.frontmatter, status, completed_date, today)?;
     let Some(person) = person else {
         return Err(TaskError::new(
             "missing_person",

@@ -2116,3 +2116,25 @@ fn set_status_responsavel_com_outro_status_recusa() {
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["error"], "responsavel_requires_in_progress", "{v}");
 }
+
+#[test]
+fn set_status_em_andamento_resolve_o_responsavel_como_o_start() {
+    // The only assignee goes through the same resolution as `start --responsavel`: a
+    // refused old name is refused, not stored as the owner of the timer.
+    let f = fixture(
+        "ssa",
+        Some("{\"refused_assignees\":{\"Arthur_Cardoso\":\"arthur\"}}"),
+    );
+    let path = "06-tarefas/Tasks/legado.md";
+    project_file(
+        &f.root,
+        path,
+        "tags: [task]\ntitle: Legado\nstatus: to-do\ndateCreated: \"2026-11-01T09:00:00.000-03:00\"\nassignees:\n  - \"[[Arthur_Cardoso]]\"",
+    );
+    let before = f.read(path);
+
+    let (code, v) = f.json(&["tasks", "set-status", path, "--status", "em-andamento"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "responsavel_antigo", "{v}");
+    assert_eq!(f.read(path), before, "the note must stay as it was");
+}

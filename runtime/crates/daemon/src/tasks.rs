@@ -815,7 +815,12 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
                 Some(who) if status == "em-andamento" => Some(s.timer_person(who).await?),
                 Some(who) => Some(who.to_string()),
                 None if status == "em-andamento" => {
-                    only_assignee(view.frontmatter.get(s.binding.field("assignees")))
+                    match only_assignee(view.frontmatter.get(s.binding.field("assignees"))) {
+                        // The same resolution as `start --responsavel`: aliases, refused
+                        // old names and the person note.
+                        Some(name) => Some(s.timer_person(&name).await?),
+                        None => None,
+                    }
                 }
                 None => None,
             };
