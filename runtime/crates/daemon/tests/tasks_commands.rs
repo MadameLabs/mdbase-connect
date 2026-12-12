@@ -1247,7 +1247,9 @@ fn gate_claude_tem_envelope() {
         "{ctx}"
     );
     assert!(
-        ctx.contains("marque a provável como recomendada e pergunte; nunca escolha nem crie tarefa sozinho"),
+        ctx.contains(
+            "marque a provável como recomendada e pergunte; nunca escolha nem crie tarefa sozinho"
+        ),
         "{ctx}"
     );
     assert!(ctx.contains("Manutenção rápida não abre tarefa"), "{ctx}");
@@ -2032,4 +2034,107 @@ fn set_dates_com_revisao_velha_da_revision_conflict() {
     ]);
     assert_eq!(code, 0, "{v}");
     assert!(has_field(&f.read(path), "scheduled", "2026-12-07"));
+}
+
+#[test]
+fn set_status_em_andamento_liga_cronometro_do_responsavel() {
+    let f = fixture("ssr", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Revisar", "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+
+    let (code, v) = f.json(&["tasks", "set-status", &path, "--status", "em-andamento"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    let fm = &v["result"]["frontmatter"];
+    assert_eq!(fm["status"], "em-andamento", "{v}");
+    let entries = fm["timeEntries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{v}");
+    assert!(entries[0].get("endTime").is_none(), "{v}");
+    assert_eq!(entries[0]["description"], "pessoa: Arthur", "{v}");
+
+    // Again: the entry already runs, so only the status is written.
+    let (code, v) = f.json(&["tasks", "set-status", &path, "--status", "em-andamento"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    assert_eq!(
+        v["result"]["frontmatter"]["timeEntries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{v}"
+    );
+}
+
+#[test]
+fn set_status_em_andamento_sem_responsavel_recusa() {
+    let f = fixture("ssn", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Sem dono"]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let before = f.read(&path);
+
+    let (code, v) = f.json(&["tasks", "set-status", &path, "--status", "em-andamento"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "missing_person", "{v}");
+    assert_eq!(f.read(&path), before, "the note must stay as it was");
+
+    // Naming the person starts that person's timer.
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-status",
+        &path,
+        "--status",
+        "em-andamento",
+        "--responsavel",
+        "Arthur",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", &path]);
+    assert_eq!(
+        v["result"]["frontmatter"]["timeEntries"][0]["description"], "pessoa: Arthur",
+        "{v}"
+    );
+}
+
+#[test]
+fn set_status_responsavel_com_outro_status_recusa() {
+    let f = fixture("sso", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Outra", "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-status",
+        &path,
+        "--status",
+        "pausa",
+        "--responsavel",
+        "Arthur",
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "responsavel_requires_in_progress", "{v}");
+}
+
+#[test]
+fn set_status_em_andamento_resolve_o_responsavel_como_o_start() {
+    // The only assignee goes through the same resolution as `start --responsavel`: a
+    // refused old name is refused, not stored as the owner of the timer.
+    let f = fixture(
+        "ssa",
+        Some("{\"refused_assignees\":{\"Arthur_Cardoso\":\"arthur\"}}"),
+    );
+    let path = "06-tarefas/Tasks/legado.md";
+    project_file(
+        &f.root,
+        path,
+        "tags: [task]\ntitle: Legado\nstatus: to-do\ndateCreated: \"2026-11-01T09:00:00.000-03:00\"\nassignees:\n  - \"[[Arthur_Cardoso]]\"",
+    );
+    let before = f.read(path);
+
+    let (code, v) = f.json(&["tasks", "set-status", path, "--status", "em-andamento"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "responsavel_antigo", "{v}");
+    assert_eq!(f.read(path), before, "the note must stay as it was");
 }
