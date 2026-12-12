@@ -19,7 +19,8 @@ use crate::{Binding, TaskError, TaskView};
 /// Prefix that stores the person of an entry in its `description`.
 pub const PERSON_PREFIX: &str = "pessoa: ";
 
-const IN_PROGRESS: &str = "em-andamento";
+/// Status value that represents a task in progress (and starts a timer).
+pub const IN_PROGRESS: &str = "em-andamento";
 
 /// An entry still running. `person` is empty when the entry has no owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
