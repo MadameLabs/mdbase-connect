@@ -148,6 +148,10 @@ pub(crate) enum TasksCmd {
         /// recurring task: complete one day with `complete-instance`.
         #[arg(long)]
         encerrar_recorrencia: bool,
+        /// The person whose timer starts with em-andamento (default: the task's only
+        /// assignee). Only with em-andamento.
+        #[arg(long = "responsavel", value_name = "P")]
+        responsavel: Option<String>,
         #[command(flatten)]
         write: TaskWrite,
     },
@@ -785,6 +789,7 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             status,
             completed_date,
             encerrar_recorrencia,
+            responsavel,
             write,
         } => {
             let mut s = Session::open(&target, profile, true).await?;
@@ -803,12 +808,23 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
                     ),
                 ));
             }
-            // A closed status also stops the timers still running (spec §5.19.5).
-            let plan = mdbn_tasks::set_status_plan(
+            // A closed status also stops the timers still running (spec §5.19.5), and
+            // em-andamento starts the person's timer when none runs, so the TaskNotes
+            // auto-start does not open an ownerless one on every device.
+            let person = match responsavel.as_deref() {
+                Some(who) if status == "em-andamento" => Some(s.timer_person(who).await?),
+                Some(who) => Some(who.to_string()),
+                None if status == "em-andamento" => {
+                    only_assignee(view.frontmatter.get(s.binding.field("assignees")))
+                }
+                None => None,
+            };
+            let plan = mdbn_tasks::set_status_with_timer(
                 &s.binding,
                 &view,
                 &status,
                 completed_date.as_deref(),
+                person.as_deref(),
                 s.now()?,
                 s.today()?,
             )?;
@@ -1840,6 +1856,20 @@ fn assignees_of(b: &Binding, fields: &Map<String, Value>) -> Vec<String> {
 }
 
 /// The name in `[[name]]`, or the value itself when it is not a link.
+/// The task's single assignee, without the link brackets; `None` when it has none or
+/// more than one. A lone string counts as one assignee.
+fn only_assignee(value: Option<&Value>) -> Option<String> {
+    let links: Vec<&str> = match value {
+        Some(Value::String(one)) => vec![one.as_str()],
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    match links.as_slice() {
+        [one] if !one.trim().is_empty() => Some(strip_link(one)),
+        _ => None,
+    }
+}
+
 fn strip_link(value: &str) -> String {
     let inner = value.trim();
     let inner = inner.strip_prefix("[[").unwrap_or(inner);
