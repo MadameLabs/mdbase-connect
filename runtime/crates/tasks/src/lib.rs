@@ -43,8 +43,8 @@ pub use recurrence::{
 };
 pub use report::{ReportWindow, TaskTime, report_window, task_time};
 pub use timer::{
-    OpenEntry, PERSON_PREFIX, StopPlan, open_entries, parse_instant, person_matches, retime,
-    set_status_plan, set_status_with_timer, start, stop, stop_plan,
+    IN_PROGRESS, OpenEntry, PERSON_PREFIX, StopPlan, open_entries, parse_instant, person_matches,
+    retime, set_status_plan, set_status_with_timer, start, stop, stop_plan,
 };
 
 /// An error with a stable machine code and a human message.

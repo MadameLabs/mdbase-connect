@@ -16,11 +16,11 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use mdbn_tasks::{
-    Binding, DateChange, DateEdit, NewTask, OpenEntry, ProjectItem, ProjectsSummary, ReviewItem,
-    TaskError, TaskView, TasksConfig, filter_queue_by_owner, is_project_path, list_projects,
-    localize, parse_instant, person_matches, project_assign, project_milestone, project_name,
-    project_priority, project_rename_status, project_review, project_status, projects_summary,
-    resolve_person,
+    Binding, DateChange, DateEdit, IN_PROGRESS, NewTask, OpenEntry, ProjectItem, ProjectsSummary,
+    ReviewItem, TaskError, TaskView, TasksConfig, filter_queue_by_owner, is_project_path,
+    list_projects, localize, parse_instant, person_matches, project_assign, project_milestone,
+    project_name, project_priority, project_rename_status, project_review, project_status,
+    projects_summary, resolve_person,
 };
 use mdbn_wire::Wire;
 use mdbn_wire::cbor::Cbor;
@@ -812,9 +812,9 @@ async fn execute(cmd: TasksCmd, profile: &Profile) -> Result<Value, Failure> {
             // em-andamento starts the person's timer when none runs, so the TaskNotes
             // auto-start does not open an ownerless one on every device.
             let person = match responsavel.as_deref() {
-                Some(who) if status == "em-andamento" => Some(s.timer_person(who).await?),
+                Some(who) if status == IN_PROGRESS => Some(s.timer_person(who).await?),
                 Some(who) => Some(who.to_string()),
-                None if status == "em-andamento" => {
+                None if status == IN_PROGRESS => {
                     match only_assignee(view.frontmatter.get(s.binding.field("assignees"))) {
                         // The same resolution as `start --responsavel`: aliases, refused
                         // old names and the person note.
@@ -1860,7 +1860,6 @@ fn assignees_of(b: &Binding, fields: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
-/// The name in `[[name]]`, or the value itself when it is not a link.
 /// The task's single assignee, without the link brackets; `None` when it has none or
 /// more than one. A lone string counts as one assignee.
 fn only_assignee(value: Option<&Value>) -> Option<String> {
@@ -1875,6 +1874,7 @@ fn only_assignee(value: Option<&Value>) -> Option<String> {
     }
 }
 
+/// The name in `[[name]]`, or the value itself when it is not a link.
 fn strip_link(value: &str) -> String {
     let inner = value.trim();
     let inner = inner.strip_prefix("[[").unwrap_or(inner);

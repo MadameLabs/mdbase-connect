@@ -1247,9 +1247,7 @@ fn gate_claude_tem_envelope() {
         "{ctx}"
     );
     assert!(
-        ctx.contains(
-            "marque a provável como recomendada e pergunte; nunca escolha nem crie tarefa sozinho"
-        ),
+        ctx.contains("marque a provável como recomendada e pergunte; nunca escolha nem crie tarefa sozinho"),
         "{ctx}"
     );
     assert!(ctx.contains("Manutenção rápida não abre tarefa"), "{ctx}");
@@ -2137,4 +2135,84 @@ fn set_status_em_andamento_resolve_o_responsavel_como_o_start() {
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["error"], "responsavel_antigo", "{v}");
     assert_eq!(f.read(path), before, "the note must stay as it was");
+}
+
+#[test]
+fn set_status_em_andamento_com_assignees_como_texto_solto() {
+    let f = fixture("sst", Some("{}"));
+    let task_type = std::fs::read_to_string(f.root.join("_types/task.md")).unwrap();
+    let relaxed = task_type.replacen(
+        "\"assignees\": {\n          \"type\": \"array\",",
+        "\"assignees\": {\n          \"type\": [\"array\", \"string\"],",
+        1,
+    );
+    assert_ne!(relaxed, task_type);
+    std::fs::write(f.root.join("_types/task.md"), relaxed).unwrap();
+    let path = "06-tarefas/Tasks/solto.md";
+    project_file(
+        &f.root,
+        path,
+        "tags: [task]\ntitle: Solto\nstatus: to-do\ndateCreated: \"2026-11-01T09:00:00.000-03:00\"\nassignees: \"[[Arthur]]\"",
+    );
+
+    let (code, v) = f.json(&["tasks", "set-status", path, "--status", "em-andamento"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = f.json(&["tasks", "show", path]);
+    let fm = &v["result"]["frontmatter"];
+    assert_eq!(fm["status"], "em-andamento", "{v}");
+    let entries = fm["timeEntries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{v}");
+    assert!(entries[0].get("endTime").is_none(), "{v}");
+    assert_eq!(entries[0]["description"], "pessoa: Arthur", "{v}");
+}
+
+#[test]
+fn set_status_em_andamento_com_dois_responsaveis_recusa() {
+    let f = fixture("ss2", Some("{}"));
+    let (code, v) = f.json(&[
+        "tasks",
+        "create",
+        "Dupla",
+        "--responsavel",
+        "Arthur",
+        "--responsavel",
+        "Mayara",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let before = f.read(&path);
+
+    let (code, v) = f.json(&["tasks", "set-status", &path, "--status", "em-andamento"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "missing_person", "{v}");
+    assert_eq!(f.read(&path), before, "the note must stay as it was");
+}
+
+#[test]
+fn set_status_em_andamento_com_revisao_velha_da_revision_conflict() {
+    let f = fixture("ssv", Some("{}"));
+    let (code, v) = f.json(&["tasks", "create", "Revisao", "--responsavel", "Arthur"]);
+    assert_eq!(code, 0, "{v}");
+    let path = v["result"]["path"].as_str().unwrap().to_string();
+    let stale = f.revision(&path);
+    let out = f.run(&["update", &path, "--fields", "{\"status\":\"to-do\"}"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let before = f.read(&path);
+
+    let (code, v) = f.json(&[
+        "tasks",
+        "set-status",
+        &path,
+        "--status",
+        "em-andamento",
+        "--if-revision",
+        &stale,
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"], "revision_conflict", "{v}");
+    assert_eq!(f.read(&path), before, "the note must stay as it was");
 }
